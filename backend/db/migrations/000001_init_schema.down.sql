@@ -1,0 +1,13 @@
+DROP TABLE IF EXISTS `product_inventory`;
+DROP TABLE IF EXISTS `product_files`;
+DROP TABLE IF EXISTS `product_media`;
+DROP TABLE IF EXISTS `product_tags`;
+DROP TABLE IF EXISTS `product_categories`;
+DROP TABLE IF EXISTS `products`;
+DROP TABLE IF EXISTS `tags`;
+DROP TABLE IF EXISTS `categories`;
+DROP TABLE IF EXISTS `product_types`;
+DROP TABLE IF EXISTS `shop_settings`;
+DROP TABLE IF EXISTS `audit_logs`;
+DROP TABLE IF EXISTS `admin_sessions`;
+DROP TABLE IF EXISTS `admin_users`;
