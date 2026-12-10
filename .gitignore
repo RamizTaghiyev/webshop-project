@@ -1,0 +1,21 @@
+# Secrets / local config
+.env
+*.local
+
+# Frontend
+node_modules/
+frontend/dist/
+
+# Backend
+backend/bin/
+
+# Uploaded product files (never commit)
+storage/
+
+# Logs
+*.log
+
+# Editor / OS
+.idea/
+.vscode/
+.DS_Store
