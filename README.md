@@ -1,4 +1,4 @@
-# BotBreaker WebShop
+# WebShop
 
 A web shop for digital products: 3D models, audio, images, archives and documents.
 Products have limited stock (a fixed number of copies per product).
