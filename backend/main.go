@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"log"
@@ -12,15 +13,24 @@ import (
 	"time"
 )
 
+type server struct {
+	db *sql.DB
+}
+
 func main() {
-	port := os.Getenv("PORT")
-	if port == "" {
-		port = "8080"
+	port := envOr("PORT", "8080")
+
+	db, err := openDB()
+	if err != nil {
+		log.Fatalf("database: %v", err)
 	}
+	defer db.Close()
+
+	s := &server{db: db}
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/health", handleHealth)
-	mux.HandleFunc("GET /api/products", handleListProducts)
+	mux.HandleFunc("GET /api/health", s.handleHealth)
+	mux.HandleFunc("GET /api/products", s.handleListProducts)
 
 	srv := &http.Server{
 		Addr:              ":" + port,
@@ -52,24 +62,67 @@ func main() {
 	}
 }
 
-func handleHealth(w http.ResponseWriter, r *http.Request) {
+func (s *server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	if err := s.db.PingContext(ctx); err != nil {
+		log.Printf("health: db ping: %v", err)
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "degraded", "db": "down"})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-// Product is a placeholder until the MySQL/sqlc layer exists.
+// Product is the storefront view of a published product.
 type Product struct {
-	ID    int    `json:"id"`
-	Name  string `json:"name"`
-	Type  string `json:"type"`
-	Stock int    `json:"stock"`
+	ID               string  `json:"id"`
+	Name             string  `json:"name"`
+	Slug             string  `json:"slug"`
+	ShortDescription *string `json:"shortDescription"`
+	PriceMinor       int64   `json:"priceMinor"`
+	Currency         string  `json:"currency"`
+	Type             string  `json:"type"`
+	Stock            int     `json:"stock"`
 }
 
-func handleListProducts(w http.ResponseWriter, r *http.Request) {
-	products := []Product{
-		{ID: 1, Name: "Low-poly Tree Pack", Type: "3d-model", Stock: 25},
-		{ID: 2, Name: "Ambient Forest Loop", Type: "audio", Stock: 10},
+const listPublishedProducts = `
+SELECT p.id, p.name, p.slug, p.short_description, p.price_minor, p.currency,
+       pt.slug AS type, COALESCE(i.stock_available, 0) AS stock
+FROM products p
+JOIN product_types pt ON pt.id = p.product_type_id
+LEFT JOIN product_inventory i ON i.product_id = p.id
+WHERE p.status = 'PUBLISHED'
+ORDER BY p.published_at DESC
+LIMIT 50`
+
+func (s *server) handleListProducts(w http.ResponseWriter, r *http.Request) {
+	rows, err := s.db.QueryContext(r.Context(), listPublishedProducts)
+	if err != nil {
+		serverError(w, "list products", err)
+		return
+	}
+	defer rows.Close()
+
+	products := []Product{} // encode as [] rather than null when empty
+	for rows.Next() {
+		var p Product
+		if err := rows.Scan(&p.ID, &p.Name, &p.Slug, &p.ShortDescription,
+			&p.PriceMinor, &p.Currency, &p.Type, &p.Stock); err != nil {
+			serverError(w, "scan product", err)
+			return
+		}
+		products = append(products, p)
+	}
+	if err := rows.Err(); err != nil {
+		serverError(w, "iterate products", err)
+		return
 	}
 	writeJSON(w, http.StatusOK, products)
+}
+
+func serverError(w http.ResponseWriter, what string, err error) {
+	log.Printf("%s: %v", what, err)
+	writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal server error"})
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
