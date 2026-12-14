@@ -8,16 +8,18 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/RamizTaghiyev/webshop-project/backend/internal/config"
 	"github.com/RamizTaghiyev/webshop-project/backend/internal/db"
 )
 
 type Server struct {
-	db *sql.DB
-	q  *db.Queries
+	db   *sql.DB
+	q    *db.Queries
+	auth config.Auth
 }
 
-func NewServer(conn *sql.DB) *Server {
-	return &Server{db: conn, q: db.New(conn)}
+func NewServer(conn *sql.DB, authCfg config.Auth) *Server {
+	return &Server{db: conn, q: db.New(conn), auth: authCfg}
 }
 
 // Handler returns the routes wrapped in the request logger.
@@ -28,6 +30,17 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/products/{slug}", s.handleGetProduct)
 	mux.HandleFunc("GET /api/product-types", s.handleListProductTypes)
 	mux.HandleFunc("GET /api/categories", s.handleListCategories)
+
+	// Admin auth (see auth.go). Any signed-in admin:
+	mux.HandleFunc("POST /api/admin/login", s.handleLogin)
+	mux.HandleFunc("POST /api/admin/logout", s.handleLogout)
+	mux.Handle("GET /api/admin/me", s.requireAdmin(s.handleMe))
+	mux.Handle("POST /api/admin/me/password", s.requireAdmin(s.handleChangeOwnPassword))
+	// Superadmin only (see admins.go):
+	mux.Handle("GET /api/admin/admins", s.requireSuperadmin(s.handleListAdmins))
+	mux.Handle("POST /api/admin/admins", s.requireSuperadmin(s.handleCreateAdmin))
+	mux.Handle("PATCH /api/admin/admins/{id}", s.requireSuperadmin(s.handleUpdateAdmin))
+
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { notFound(w) })
 	return logRequests(mux)
 }
