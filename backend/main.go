@@ -2,29 +2,37 @@ package main
 
 import (
 	"context"
-	"encoding/json"
+	"database/sql"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
+
+	_ "github.com/go-sql-driver/mysql"
+
+	"github.com/RamizTaghiyev/webshop-project/backend/internal/api"
+	"github.com/RamizTaghiyev/webshop-project/backend/internal/config"
 )
 
 func main() {
-	port := os.Getenv("PORT")
-	if port == "" {
-		port = "8080"
+	cfg, err := config.Load()
+	if err != nil {
+		log.Fatalf("config: %v", err)
 	}
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/health", handleHealth)
-	mux.HandleFunc("GET /api/products", handleListProducts)
+	conn, err := openDB(cfg.DB)
+	if err != nil {
+		log.Fatalf("database: %v", err)
+	}
+	defer conn.Close()
 
 	srv := &http.Server{
-		Addr:              ":" + port,
-		Handler:           logRequests(mux),
+		Addr:              ":" + cfg.Port,
+		Handler:           api.NewServer(conn).Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      15 * time.Second,
@@ -33,7 +41,7 @@ func main() {
 
 	// Start the server in the background so main can wait for a shutdown signal.
 	go func() {
-		log.Printf("listening on http://localhost:%s", port)
+		log.Printf("listening on http://localhost:%s", cfg.Port)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("server error: %v", err)
 		}
@@ -52,39 +60,31 @@ func main() {
 	}
 }
 
-func handleHealth(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
-}
-
-// Product is a placeholder until the MySQL/sqlc layer exists.
-type Product struct {
-	ID    int    `json:"id"`
-	Name  string `json:"name"`
-	Type  string `json:"type"`
-	Stock int    `json:"stock"`
-}
-
-func handleListProducts(w http.ResponseWriter, r *http.Request) {
-	products := []Product{
-		{ID: 1, Name: "Low-poly Tree Pack", Type: "3d-model", Stock: 25},
-		{ID: 2, Name: "Ambient Forest Loop", Type: "audio", Stock: 10},
+// openDB opens the connection pool and waits (a few retries) until MySQL answers,
+// so a container start-up race doesn't kill the API.
+func openDB(c config.DB) (*sql.DB, error) {
+	conn, err := sql.Open("mysql", c.DSN())
+	if err != nil {
+		return nil, fmt.Errorf("open: %w", err)
 	}
-	writeJSON(w, http.StatusOK, products)
-}
+	conn.SetMaxOpenConns(10)
+	conn.SetMaxIdleConns(5)
+	conn.SetConnMaxLifetime(5 * time.Minute)
 
-func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	if err := json.NewEncoder(w).Encode(v); err != nil {
-		log.Printf("write json: %v", err)
+	const attempts = 5
+	for i := 1; ; i++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err = conn.PingContext(ctx)
+		cancel()
+		if err == nil {
+			log.Printf("connected to mysql %s:%s/%s", c.Host, c.Port, c.Name)
+			return conn, nil
+		}
+		if i == attempts {
+			conn.Close()
+			return nil, fmt.Errorf("ping mysql at %s:%s/%s as %q: %w", c.Host, c.Port, c.Name, c.User, err)
+		}
+		log.Printf("mysql not ready (attempt %d/%d): %v", i, attempts, err)
+		time.Sleep(2 * time.Second)
 	}
-}
-
-// logRequests logs the method, path and duration of every request.
-func logRequests(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		start := time.Now()
-		next.ServeHTTP(w, r)
-		log.Printf("%s %s %s", r.Method, r.URL.Path, time.Since(start))
-	})
 }
