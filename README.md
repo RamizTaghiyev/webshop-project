@@ -85,6 +85,14 @@ set -a; . ../.env; set +a
 TEST_DB_DSN="root:${DB_ROOT_PASSWORD}@tcp(127.0.0.1:${DB_DOCKER_PORT:-3307})/" go test ./...
 ```
 
+## Frontend (mock UI)
+```sh
+cd frontend
+npm install
+npm run dev        # http://localhost:5173 (proxies /api to the Go server on :8080)
+```
+The storefront currently uses mock data from `frontend/src/mockData.ts`.
+
 ## Database migrations
 Schema changes live in `backend/db/migrations` as [golang-migrate](https://github.com/golang-migrate/migrate) files
 (`NNNNNN_name.up.sql` / `.down.sql`). Never change the schema by hand; add a new migration instead.
