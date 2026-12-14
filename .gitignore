@@ -5,6 +5,7 @@
 # Frontend
 node_modules/
 frontend/dist/
+*.tsbuildinfo
 
 # Backend
 backend/bin/
