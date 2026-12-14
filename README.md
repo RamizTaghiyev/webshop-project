@@ -23,7 +23,9 @@ Products have limited stock (a fixed number of copies per product).
 ```
 backend/
   main.go               config -> MySQL pool -> HTTP server (graceful shutdown)
-  internal/config/      env vars (PORT, DB_*)
+  cli.go                CLI subcommands (create-superadmin)
+  internal/config/      env vars (PORT, DB_*, ADMIN_SESSION_TTL, COOKIE_SECURE)
+  internal/auth/        bcrypt passwords, session tokens, validation
   internal/api/         HTTP handlers + tests
   internal/db/          sqlc-generated code (do not edit; regenerate)
   db/migrations/        golang-migrate schema files
@@ -54,6 +56,39 @@ All responses are JSON; errors look like `{"error": "..."}`. Prices are in minor
 
 ```sh
 curl 'localhost:8080/api/products?q=tree&sort=price_asc&limit=5'
+```
+
+## Admin auth
+Admins sign in with a session cookie (`webshop_admin`, HttpOnly, SameSite=Strict, path `/api/admin`). The database
+stores only the sha256 of the token (`admin_sessions.token_hash`). Passwords are bcrypt-hashed (10-72 characters).
+
+Create the first superadmin with the CLI (the password is prompted for, or read from piped stdin):
+```sh
+set -a; . ./.env; set +a
+cd backend && go run . create-superadmin -username alice -email alice@example.com
+# Docker Compose:
+docker compose exec backend /app/server create-superadmin -username alice -email alice@example.com
+```
+
+| Endpoint | Who | Notes |
+|---|---|---|
+| `POST /api/admin/login` | anyone | `{"login": "<username or email>", "password": "..."}` → sets the cookie, returns `{admin, expires_at}`. **401** for any bad login. |
+| `POST /api/admin/logout` | anyone | Revokes the session and clears the cookie. **204** |
+| `GET /api/admin/me` | admin | The signed-in admin |
+| `POST /api/admin/me/password` | admin | `{"current_password", "new_password"}`; signs out your other sessions. **204** |
+| `GET /api/admin/admins` | superadmin | All admin accounts: `{items}` |
+| `POST /api/admin/admins` | superadmin | `{"username", "email", "password", "role"?}` (role `ADMIN` default, or `SUPERADMIN`). **201**, **409** if taken |
+| `PATCH /api/admin/admins/{id}` | superadmin | Any of `{"role", "status", "password"}`. Disabling or a password reset signs the admin out. You can't change your own role or status. |
+
+Without a valid session: **401**; wrong role: **403**. Request bodies must be `Content-Type: application/json`, and
+POST/PATCH requests with a foreign `Origin` header are rejected (CSRF). Admin logins and account changes are written
+to `audit_logs`.
+
+Settings: `ADMIN_SESSION_TTL` (default `12h`), `COOKIE_SECURE=true` when served over HTTPS.
+
+```sh
+curl -c jar -H 'Content-Type: application/json' -d '{"login":"alice","password":"..."}' localhost:8080/api/admin/login
+curl -b jar localhost:8080/api/admin/me
 ```
 
 ## sqlc

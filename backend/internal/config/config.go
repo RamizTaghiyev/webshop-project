@@ -4,8 +4,10 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
@@ -14,6 +16,15 @@ import (
 type Config struct {
 	Port string
 	DB   DB
+	Auth Auth
+}
+
+// Auth configures the admin session cookie.
+type Auth struct {
+	// SessionTTL is how long a login stays valid (ADMIN_SESSION_TTL, e.g. "12h").
+	SessionTTL time.Duration
+	// CookieSecure sets the Secure flag; turn on behind HTTPS (COOKIE_SECURE=true).
+	CookieSecure bool
 }
 
 type DB struct {
@@ -35,6 +46,21 @@ func Load() (Config, error) {
 			User:     os.Getenv("DB_USER"),
 			Password: os.Getenv("DB_PASSWORD"),
 		},
+		Auth: Auth{SessionTTL: 12 * time.Hour},
+	}
+	if v := os.Getenv("ADMIN_SESSION_TTL"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d <= 0 {
+			return c, fmt.Errorf("ADMIN_SESSION_TTL: want a positive duration like 12h, got %q", v)
+		}
+		c.Auth.SessionTTL = d
+	}
+	if v := os.Getenv("COOKIE_SECURE"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return c, fmt.Errorf("COOKIE_SECURE: want true or false, got %q", v)
+		}
+		c.Auth.CookieSecure = b
 	}
 	if c.DB.User == "" {
 		return c, errors.New("DB_USER is not set (load .env first: set -a; . ../.env; set +a)")
@@ -42,7 +68,8 @@ func Load() (Config, error) {
 	return c, nil
 }
 
-// DSN returns the go-sql-driver/mysql connection string. Times are read as UTC time.Time.
+// DSN returns the go-sql-driver/mysql connection string. The session runs in UTC,
+// so time.Time values (always UTC) are written and read back without a shift.
 func (d DB) DSN() string {
 	cfg := mysql.NewConfig()
 	cfg.User = d.User
@@ -52,6 +79,7 @@ func (d DB) DSN() string {
 	cfg.DBName = d.Name
 	cfg.ParseTime = true
 	cfg.Loc = time.UTC
+	cfg.Params = map[string]string{"time_zone": "'+00:00'"}
 	return cfg.FormatDSN()
 }
 

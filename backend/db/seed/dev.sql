@@ -1,8 +1,8 @@
 -- Development seed data: NOT a migration. Safe to run more than once (fixed ids,
 -- existing rows are left alone). Apply with the command in the README.
 --
--- The seed admin is DISABLED and has no usable password; milestone 2 adds a CLI
--- command to create a real superadmin.
+-- The seed admin is DISABLED and has no usable password; create a real superadmin
+-- with `server create-superadmin` (see README, "Admin auth").
 
 SET NAMES utf8mb4;
 START TRANSACTION;

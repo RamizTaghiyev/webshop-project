@@ -22,9 +22,17 @@ import (
 	"time"
 
 	"github.com/go-sql-driver/mysql"
+
+	"github.com/RamizTaghiyev/webshop-project/backend/internal/config"
 )
 
 func newTestServer(t *testing.T) http.Handler {
+	t.Helper()
+	return NewServer(newTestDB(t), config.Auth{SessionTTL: time.Hour}).Handler()
+}
+
+// newTestDB creates a throwaway database with the migrations and the dev seed applied.
+func newTestDB(t *testing.T) *sql.DB {
 	t.Helper()
 	dsn := os.Getenv("TEST_DB_DSN")
 	if dsn == "" {
@@ -36,6 +44,8 @@ func newTestServer(t *testing.T) http.Handler {
 	}
 	cfg.ParseTime = true
 	cfg.Loc = time.UTC
+	// UTC session, as in config.DB.DSN.
+	cfg.Params = map[string]string{"time_zone": "'+00:00'"}
 	cfg.MultiStatements = true // migration and seed files hold many statements
 
 	admin, err := sql.Open("mysql", cfg.FormatDSN())
@@ -75,7 +85,7 @@ func newTestServer(t *testing.T) http.Handler {
 			t.Fatalf("apply %s: %v", filepath.Base(f), err)
 		}
 	}
-	return NewServer(conn).Handler()
+	return conn
 }
 
 func get[T any](t *testing.T, h http.Handler, path string, wantStatus int) T {
