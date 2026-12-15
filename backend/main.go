@@ -16,6 +16,7 @@ import (
 
 	"github.com/RamizTaghiyev/webshop-project/backend/internal/api"
 	"github.com/RamizTaghiyev/webshop-project/backend/internal/config"
+	"github.com/RamizTaghiyev/webshop-project/backend/internal/payments"
 	"github.com/RamizTaghiyev/webshop-project/backend/internal/storage"
 )
 
@@ -44,9 +45,23 @@ func main() {
 		log.Fatalf("storage: %v", err)
 	}
 
+	// Payments are optional in development: without a key, checkout answers 503.
+	var pay payments.Provider
+	if cfg.Stripe.SecretKey != "" {
+		pay = payments.NewStripe(cfg.Stripe.SecretKey, cfg.Stripe.WebhookSecret, cfg.Stripe.PublicBaseURL)
+	} else {
+		log.Println("payments: STRIPE_SECRET_KEY not set; checkout is disabled")
+	}
+	apiServer := api.NewServer(conn, cfg, store, pay)
+
+	// The sweeper releases stock held by checkouts that were never paid.
+	sweepCtx, stopSweeper := context.WithCancel(context.Background())
+	defer stopSweeper()
+	go apiServer.RunSweeper(sweepCtx, time.Minute)
+
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
-		Handler:           api.NewServer(conn, cfg, store).Handler(),
+		Handler:           apiServer.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      15 * time.Second,
@@ -67,6 +82,7 @@ func main() {
 	<-stop
 
 	log.Println("shutting down...")
+	stopSweeper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(ctx); err != nil {

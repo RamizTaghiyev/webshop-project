@@ -53,6 +53,39 @@ type Category struct {
 	UpdatedAt   time.Time
 }
 
+type DownloadGrant struct {
+	ID            string
+	OrderItemID   string
+	TokenHash     string
+	ExpiresAt     time.Time
+	DownloadCount int32
+	MaxDownloads  int32
+	CreatedAt     time.Time
+}
+
+type Order struct {
+	ID              string
+	Email           string
+	Status          string
+	TotalMinor      int64
+	Currency        string
+	StripeSessionID sql.NullString
+	ExpiresAt       time.Time
+	PaidAt          sql.NullTime
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+}
+
+type OrderItem struct {
+	ID             string
+	OrderID        string
+	ProductID      string
+	ProductName    string
+	UnitPriceMinor int64
+	Currency       string
+	CreatedAt      time.Time
+}
+
 type Product struct {
 	ID               string
 	ProductTypeID    string

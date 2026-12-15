@@ -29,7 +29,8 @@ The block most likely came from the unclear buying flow. That flow is now decide
 | ✅ Done         | Milestone 2: admin auth (sessions, roles, superadmin management): PR #3                               |
 | 🟡 Mock only    | Storefront UI (Vite + React + TS + Tailwind) on `mockData.ts`, not calling the API yet: PR #1         |
 | ✅ Done         | Milestone 3: admin catalog management (CRUD, publishing, inventory, uploads, audit log): PR #4        |
-| ❌ Missing      | Sales side (orders, payments, downloads), real frontend                                                |
+| 🚧 In progress  | Milestone 4: sales + Stripe Checkout (branch `feature/sales-stripe`)                                   |
+| ❌ Missing      | Delivery (downloads, emails), real frontend                                                            |
 
 ---
 
@@ -42,7 +43,7 @@ One milestone ≈ one branch / PR.
 | 1  | Catalog API              | Go ↔ MySQL via sqlc, public read endpoints, dev seed data, tests        | ✅ |
 | 2  | Admin auth               | Superadmin bootstrap, login, sessions, role-checking middleware         | ✅ |
 | 3  | Admin catalog management | CRUD, publish/archive, inventory, uploads, audit log                    | ✅ |
-| 4  | Sales + Stripe           | Orders, stock reservation, Checkout Session, webhooks                   | ⬜ |
+| 4  | Sales + Stripe           | Orders, stock reservation, Checkout Session, webhooks                   | 🚧 |
 | 5  | Delivery                 | Download endpoint, emails, success page                                 | ⬜ |
 | 6  | Frontend                 | Storefront, cart, checkout redirect, admin panel                        | 🟡 mock UI |
 | 7  | Portfolio polish         | CI, README, rate limiting, optional deploy                              | ⬜ |
@@ -88,19 +89,23 @@ Details: see section 6.
 
 | Webhook event                 | Action                                                                 |
 |-------------------------------|------------------------------------------------------------------------|
-| `checkout.session.completed`  | Move stock from reserved → sold, mark order `PAID`, create download grants |
+| `checkout.session.completed`  | Move stock from reserved → sold, mark order `PAID` (download grants: Milestone 5) |
 | `checkout.session.expired`    | Release the reserved stock                                             |
 
 4. A **sweeper job** also releases stale reservations (safety net if a webhook is missed).
 
-- [ ] Migration `000003` (orders, order_items, download_grants)
-- [ ] `POST /api/checkout` with stock reservation
-- [ ] Stripe Checkout Session (30 min expiry)
-- [ ] Webhook: `checkout.session.completed`
-- [ ] Webhook: `checkout.session.expired`
-- [ ] Sweeper job for stale reservations
+- [x] Migration `000003` (orders, order_items, download_grants)
+- [x] `POST /api/checkout` with stock reservation
+- [x] Stripe Checkout Session (30 min expiry)
+- [x] Webhook: `checkout.session.completed`
+- [x] Webhook: `checkout.session.expired`
+- [x] Sweeper job for stale reservations
+- [ ] PR opened and merged.
+
+Details: see section 7.
 
 ### Milestone 5: Delivery
+- [ ] Issue download grants when an order becomes PAID (moved here from M4: the raw token is shown once, so it's created where it's delivered).
 - [ ] `GET /api/downloads/{token}` checks the grant, then streams files with `PURCHASE_REQUIRED` access.
 - [ ] Emails sent over SMTP; add **Mailpit** to compose for development.
 - [ ] The order success page shows the download links.
@@ -299,3 +304,38 @@ Applied with `docker compose exec db mysql` (command documented in the README).
 - [x] `sqlc generate` leaves the earlier generated code unchanged.
 - [x] Real server: 300 MB upload over a throttled 20 s connection succeeds; sha256 matches.
 - [x] Same checks against Docker Compose (tests against the compose DB + end-to-end smoke run against the container).
+
+---
+
+## 7. Milestone 4: Sales + Stripe (implementation)
+
+- **Branch:** `feature/sales-stripe`, from `main`. New dependency: `github.com/stripe/stripe-go/v87`.
+
+### 7.1 Files
+
+| File                                     | Purpose                                                                                 |
+|------------------------------------------|-----------------------------------------------------------------------------------------|
+| `backend/db/migrations/000003_orders.*`  | `orders`, `order_items` (name/price snapshot), `download_grants` (used in M5)           |
+| `backend/db/queries/orders.sql`          | Lock products + inventory, reserve / release / sell stock, order status changes         |
+| `backend/internal/payments/`             | `Provider` interface; Stripe implementation (Checkout Session, webhook signature); fake for tests |
+| `backend/internal/api/checkout.go`       | `POST /api/checkout`                                                                     |
+| `backend/internal/api/webhook.go`        | `POST /api/stripe/webhook`                                                               |
+| `backend/internal/api/orders.go`         | `finishOrder` / `releaseOrder` (shared), sweeper                                         |
+| `backend/internal/config/config.go`      | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `PUBLIC_BASE_URL`                          |
+
+### 7.2 Rules
+
+- Checkout locks the products and inventory rows (`FOR UPDATE`, in id order: no deadlocks), checks PUBLISHED, stock and one currency, holds one copy each and writes a PENDING order, all in one transaction.
+- The Stripe call happens after commit (no locks held while waiting on the network). If it fails, the hold is released and the order marked EXPIRED (**502**).
+- The Stripe session expires with the hold (30 min). The order id is the session's `client_reference_id` and its idempotency key.
+- Cards only, so a completed checkout means paid. `payment_status: unpaid` is logged and waited on.
+- Webhook state changes only move PENDING orders, so duplicate events and sweeper races change nothing. Events for another session id are ignored. Only DB errors return 500 (Stripe retries).
+- The sweeper waits a 5-minute grace period after the hold, so Stripe's own `expired` event wins. A `completed` for an EXPIRED order is logged as a WARNING for a manual refund.
+- No Stripe key: the shop runs, checkout and webhook answer **503**.
+
+### 7.3 Verification Checklist
+
+- [x] `go vet ./... && TEST_DB_DSN=... go test -race ./...` passes (`TestCheckoutIntegration`: validation, reserve, webhook paid/expired/duplicates/mismatch, provider failure, 10 concurrent buyers for the last copy, sweeper; `TestStripeParseWebhook`: real Stripe signatures, tampered/old/wrong-secret rejected).
+- [ ] Docker Compose: migration 000003 applies, and down/up works.
+- [ ] Real Stripe test-mode payment (needs a Stripe account + CLI; see README "Checkout and payments").
+

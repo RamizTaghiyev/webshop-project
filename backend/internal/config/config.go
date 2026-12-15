@@ -18,6 +18,19 @@ type Config struct {
 	DB      DB
 	Auth    Auth
 	Storage Storage
+	Stripe  Stripe
+}
+
+// Stripe configures payments. With no SecretKey, checkout answers 503 and the
+// rest of the shop still runs.
+type Stripe struct {
+	// SecretKey is the API key (STRIPE_SECRET_KEY, sk_test_… in test mode).
+	SecretKey string
+	// WebhookSecret checks webhook signatures (STRIPE_WEBHOOK_SECRET, whsec_…).
+	WebhookSecret string
+	// PublicBaseURL is the storefront's address, for Stripe's success and cancel
+	// redirects (PUBLIC_BASE_URL, default http://localhost:5173).
+	PublicBaseURL string
 }
 
 // Storage configures uploads.
@@ -63,6 +76,11 @@ func Load() (Config, error) {
 			MaxFileBytes:  512 << 20,
 			MaxImageBytes: 10 << 20,
 		},
+		Stripe: Stripe{
+			SecretKey:     os.Getenv("STRIPE_SECRET_KEY"),
+			WebhookSecret: os.Getenv("STRIPE_WEBHOOK_SECRET"),
+			PublicBaseURL: envOr("PUBLIC_BASE_URL", "http://localhost:5173"),
+		},
 	}
 	for key, dst := range map[string]*int64{"MAX_FILE_MB": &c.Storage.MaxFileBytes, "MAX_IMAGE_MB": &c.Storage.MaxImageBytes} {
 		if v := os.Getenv(key); v != "" {
@@ -86,6 +104,9 @@ func Load() (Config, error) {
 			return c, fmt.Errorf("COOKIE_SECURE: want true or false, got %q", v)
 		}
 		c.Auth.CookieSecure = b
+	}
+	if c.Stripe.SecretKey != "" && c.Stripe.WebhookSecret == "" {
+		return c, errors.New("STRIPE_WEBHOOK_SECRET is not set (needed with STRIPE_SECRET_KEY; `stripe listen` prints one)")
 	}
 	if c.DB.User == "" {
 		return c, errors.New("DB_USER is not set (load .env first: set -a; . ../.env; set +a)")

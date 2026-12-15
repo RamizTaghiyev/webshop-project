@@ -10,6 +10,7 @@ import (
 
 	"github.com/RamizTaghiyev/webshop-project/backend/internal/config"
 	"github.com/RamizTaghiyev/webshop-project/backend/internal/db"
+	"github.com/RamizTaghiyev/webshop-project/backend/internal/payments"
 	"github.com/RamizTaghiyev/webshop-project/backend/internal/storage"
 )
 
@@ -19,10 +20,12 @@ type Server struct {
 	auth  config.Auth
 	limit config.Storage
 	store *storage.Local
+	// pay is nil when payments aren't configured; checkout then answers 503.
+	pay payments.Provider
 }
 
-func NewServer(conn *sql.DB, cfg config.Config, store *storage.Local) *Server {
-	return &Server{db: conn, q: db.New(conn), auth: cfg.Auth, limit: cfg.Storage, store: store}
+func NewServer(conn *sql.DB, cfg config.Config, store *storage.Local, pay payments.Provider) *Server {
+	return &Server{db: conn, q: db.New(conn), auth: cfg.Auth, limit: cfg.Storage, store: store, pay: pay}
 }
 
 // Handler returns the routes wrapped in the request logger.
@@ -77,6 +80,10 @@ func (s *Server) Handler() http.Handler {
 
 	// Public preview images uploaded above.
 	mux.HandleFunc("GET /api/media/{path...}", s.handleServeMedia)
+
+	// Guest checkout and Stripe's webhook.
+	mux.HandleFunc("POST /api/checkout", s.handleCheckout)
+	mux.HandleFunc("POST /api/stripe/webhook", s.handleStripeWebhook)
 
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { notFound(w) })
 	return logRequests(mux)
