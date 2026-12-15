@@ -28,7 +28,7 @@ The block most likely came from the unclear buying flow. That flow is now decide
 | ✅ Done         | Milestone 1: catalog API (sqlc, public endpoints, seed data, tests): PR #2                            |
 | ✅ Done         | Milestone 2: admin auth (sessions, roles, superadmin management): PR #3                               |
 | 🟡 Mock only    | Storefront UI (Vite + React + TS + Tailwind) on `mockData.ts`, not calling the API yet: PR #1         |
-| 🚧 In progress  | Milestone 3: admin catalog management (branch `feature/admin-catalog`)                                 |
+| ✅ Done         | Milestone 3: admin catalog management (CRUD, publishing, inventory, uploads, audit log): PR #4        |
 | ❌ Missing      | Sales side (orders, payments, downloads), real frontend                                                |
 
 ---
@@ -41,7 +41,7 @@ One milestone ≈ one branch / PR.
 |----|--------------------------|-------------------------------------------------------------------------|--------|
 | 1  | Catalog API              | Go ↔ MySQL via sqlc, public read endpoints, dev seed data, tests        | ✅ |
 | 2  | Admin auth               | Superadmin bootstrap, login, sessions, role-checking middleware         | ✅ |
-| 3  | Admin catalog management | CRUD, publish/archive, inventory, uploads, audit log                    | 🚧 |
+| 3  | Admin catalog management | CRUD, publish/archive, inventory, uploads, audit log                    | ✅ |
 | 4  | Sales + Stripe           | Orders, stock reservation, Checkout Session, webhooks                   | ⬜ |
 | 5  | Delivery                 | Download endpoint, emails, success page                                 | ⬜ |
 | 6  | Frontend                 | Storefront, cart, checkout redirect, admin panel                        | 🟡 mock UI |
@@ -66,7 +66,7 @@ Details: see section 5.
 - [x] Uploads of preview media and product files to local `STORAGE_DIR` (`storage_key`, sha256 checksum).
 - [x] Write every change to `audit_logs`.
 - [x] Extras: public `GET /api/media/…` for previews (+ `url` in product responses), admin file download, integration tests.
-- [ ] PR opened and merged.
+- [x] PR opened and merged (#4).
 
 Details: see section 6.
 
