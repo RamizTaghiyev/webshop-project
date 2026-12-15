@@ -16,6 +16,7 @@ import (
 
 	"github.com/RamizTaghiyev/webshop-project/backend/internal/api"
 	"github.com/RamizTaghiyev/webshop-project/backend/internal/config"
+	"github.com/RamizTaghiyev/webshop-project/backend/internal/storage"
 )
 
 func main() {
@@ -38,9 +39,14 @@ func main() {
 	}
 	defer conn.Close()
 
+	store, err := storage.NewLocal(cfg.Storage.Dir)
+	if err != nil {
+		log.Fatalf("storage: %v", err)
+	}
+
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
-		Handler:           api.NewServer(conn, cfg.Auth).Handler(),
+		Handler:           api.NewServer(conn, cfg, store).Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      15 * time.Second,

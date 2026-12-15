@@ -14,9 +14,20 @@ import (
 )
 
 type Config struct {
-	Port string
-	DB   DB
-	Auth Auth
+	Port    string
+	DB      DB
+	Auth    Auth
+	Storage Storage
+}
+
+// Storage configures uploads.
+type Storage struct {
+	// Dir is where uploads are kept (STORAGE_DIR, default ./storage).
+	Dir string
+	// MaxFileBytes caps a product file upload (MAX_FILE_MB, default 512).
+	MaxFileBytes int64
+	// MaxImageBytes caps a preview image upload (MAX_IMAGE_MB, default 10).
+	MaxImageBytes int64
 }
 
 // Auth configures the admin session cookie.
@@ -47,6 +58,20 @@ func Load() (Config, error) {
 			Password: os.Getenv("DB_PASSWORD"),
 		},
 		Auth: Auth{SessionTTL: 12 * time.Hour},
+		Storage: Storage{
+			Dir:           envOr("STORAGE_DIR", "storage"),
+			MaxFileBytes:  512 << 20,
+			MaxImageBytes: 10 << 20,
+		},
+	}
+	for key, dst := range map[string]*int64{"MAX_FILE_MB": &c.Storage.MaxFileBytes, "MAX_IMAGE_MB": &c.Storage.MaxImageBytes} {
+		if v := os.Getenv(key); v != "" {
+			mb, err := strconv.ParseInt(v, 10, 64)
+			if err != nil || mb <= 0 {
+				return c, fmt.Errorf("%s: want a positive number of megabytes, got %q", key, v)
+			}
+			*dst = mb << 20
+		}
 	}
 	if v := os.Getenv("ADMIN_SESSION_TTL"); v != "" {
 		d, err := time.ParseDuration(v)

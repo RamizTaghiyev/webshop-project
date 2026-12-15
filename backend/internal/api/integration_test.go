@@ -24,11 +24,26 @@ import (
 	"github.com/go-sql-driver/mysql"
 
 	"github.com/RamizTaghiyev/webshop-project/backend/internal/config"
+	"github.com/RamizTaghiyev/webshop-project/backend/internal/storage"
 )
 
 func newTestServer(t *testing.T) http.Handler {
 	t.Helper()
-	return NewServer(newTestDB(t), config.Auth{SessionTTL: time.Hour}).Handler()
+	return newTestHandler(t, newTestDB(t))
+}
+
+// newTestHandler serves conn with uploads going to a temporary directory.
+func newTestHandler(t *testing.T, conn *sql.DB) http.Handler {
+	t.Helper()
+	store, err := storage.NewLocal(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{
+		Auth:    config.Auth{SessionTTL: time.Hour},
+		Storage: config.Storage{MaxFileBytes: 1 << 20, MaxImageBytes: 256 << 10},
+	}
+	return NewServer(conn, cfg, store).Handler()
 }
 
 // newTestDB creates a throwaway database with the migrations and the dev seed applied.

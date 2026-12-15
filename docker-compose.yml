@@ -55,6 +55,8 @@ services:
       STORAGE_DIR: /app/storage
       ADMIN_SESSION_TTL: ${ADMIN_SESSION_TTL:-12h}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      MAX_IMAGE_MB: ${MAX_IMAGE_MB:-10}
+      MAX_FILE_MB: ${MAX_FILE_MB:-512}
     ports:
       - "127.0.0.1:${BACKEND_PORT:-8080}:8080"
     volumes:

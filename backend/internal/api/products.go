@@ -12,6 +12,7 @@ import (
 // Image is a product picture. StorageKey is the file's key in storage; it becomes a URL
 // once media serving exists.
 type Image struct {
+	URL        *string `json:"url"` // null until the image is a real upload
 	StorageKey string  `json:"storage_key"`
 	AltText    *string `json:"alt_text"`
 }
@@ -45,6 +46,7 @@ type ProductList struct {
 
 type MediaItem struct {
 	ID         string  `json:"id"`
+	URL        *string `json:"url"`
 	StorageKey string  `json:"storage_key"`
 	MimeType   string  `json:"mime_type"`
 	Width      *int32  `json:"width"`
@@ -122,7 +124,7 @@ func (s *Server) handleListProducts(w http.ResponseWriter, r *http.Request) {
 			PublishedAt:      nullTime(row.PublishedAt),
 		}
 		if row.PrimaryImageKey.Valid {
-			item.PrimaryImage = &Image{StorageKey: row.PrimaryImageKey.String, AltText: nullString(row.PrimaryImageAlt)}
+			item.PrimaryImage = &Image{URL: mediaURL(row.PrimaryImageKey.String), StorageKey: row.PrimaryImageKey.String, AltText: nullString(row.PrimaryImageAlt)}
 		}
 		out.Items = append(out.Items, item)
 	}
@@ -175,7 +177,7 @@ func (s *Server) handleGetProduct(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, m := range media {
 		out.Media = append(out.Media, MediaItem{
-			ID: m.ID, StorageKey: m.StorageKey, MimeType: m.MimeType,
+			ID: m.ID, URL: mediaURL(m.StorageKey), StorageKey: m.StorageKey, MimeType: m.MimeType,
 			Width: nullInt32(m.Width), Height: nullInt32(m.Height),
 			AltText: nullString(m.AltText), IsPrimary: m.IsPrimary,
 		})
