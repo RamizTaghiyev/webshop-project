@@ -10,16 +10,19 @@ import (
 
 	"github.com/RamizTaghiyev/webshop-project/backend/internal/config"
 	"github.com/RamizTaghiyev/webshop-project/backend/internal/db"
+	"github.com/RamizTaghiyev/webshop-project/backend/internal/storage"
 )
 
 type Server struct {
-	db   *sql.DB
-	q    *db.Queries
-	auth config.Auth
+	db    *sql.DB
+	q     *db.Queries
+	auth  config.Auth
+	limit config.Storage
+	store *storage.Local
 }
 
-func NewServer(conn *sql.DB, authCfg config.Auth) *Server {
-	return &Server{db: conn, q: db.New(conn), auth: authCfg}
+func NewServer(conn *sql.DB, cfg config.Config, store *storage.Local) *Server {
+	return &Server{db: conn, q: db.New(conn), auth: cfg.Auth, limit: cfg.Storage, store: store}
 }
 
 // Handler returns the routes wrapped in the request logger.
@@ -40,6 +43,40 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/admin/admins", s.requireSuperadmin(s.handleListAdmins))
 	mux.Handle("POST /api/admin/admins", s.requireSuperadmin(s.handleCreateAdmin))
 	mux.Handle("PATCH /api/admin/admins/{id}", s.requireSuperadmin(s.handleUpdateAdmin))
+
+	// Catalog management, any admin (see admin_*.go):
+	a := s.requireAdmin
+	mux.Handle("GET /api/admin/product-types", a(s.handleAdminListProductTypes))
+	mux.Handle("POST /api/admin/product-types", a(s.handleCreateProductType))
+	mux.Handle("PATCH /api/admin/product-types/{id}", a(s.handleUpdateProductType))
+	mux.Handle("DELETE /api/admin/product-types/{id}", a(s.handleDeleteProductType))
+	mux.Handle("GET /api/admin/categories", a(s.handleAdminListCategories))
+	mux.Handle("POST /api/admin/categories", a(s.handleCreateCategory))
+	mux.Handle("PATCH /api/admin/categories/{id}", a(s.handleUpdateCategory))
+	mux.Handle("DELETE /api/admin/categories/{id}", a(s.handleDeleteCategory))
+	mux.Handle("GET /api/admin/tags", a(s.handleAdminListTags))
+	mux.Handle("POST /api/admin/tags", a(s.handleCreateTag))
+	mux.Handle("PATCH /api/admin/tags/{id}", a(s.handleUpdateTag))
+	mux.Handle("DELETE /api/admin/tags/{id}", a(s.handleDeleteTag))
+
+	mux.Handle("GET /api/admin/products", a(s.handleAdminListProducts))
+	mux.Handle("POST /api/admin/products", a(s.handleCreateProduct))
+	mux.Handle("GET /api/admin/products/{id}", a(s.handleAdminGetProduct))
+	mux.Handle("PATCH /api/admin/products/{id}", a(s.handleUpdateProduct))
+	mux.Handle("DELETE /api/admin/products/{id}", a(s.handleDeleteProduct))
+	mux.Handle("POST /api/admin/products/{id}/status", a(s.handleSetProductStatus))
+	mux.Handle("PUT /api/admin/products/{id}/inventory", a(s.handleSetInventory))
+
+	mux.Handle("POST /api/admin/products/{id}/media", a(s.handleUploadMedia))
+	mux.Handle("PATCH /api/admin/media/{id}", a(s.handleUpdateMedia))
+	mux.Handle("DELETE /api/admin/media/{id}", a(s.handleDeleteMedia))
+	mux.Handle("POST /api/admin/products/{id}/files", a(s.handleUploadFile))
+	mux.Handle("PATCH /api/admin/files/{id}", a(s.handleUpdateFile))
+	mux.Handle("DELETE /api/admin/files/{id}", a(s.handleDeleteFile))
+	mux.Handle("GET /api/admin/files/{id}/download", a(s.handleDownloadFile))
+
+	// Public preview images uploaded above.
+	mux.HandleFunc("GET /api/media/{path...}", s.handleServeMedia)
 
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { notFound(w) })
 	return logRequests(mux)
@@ -75,3 +112,6 @@ func (r *statusRecorder) WriteHeader(code int) {
 	r.status = code
 	r.ResponseWriter.WriteHeader(code)
 }
+
+// Unwrap lets http.ResponseController reach the real writer (upload deadlines).
+func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }

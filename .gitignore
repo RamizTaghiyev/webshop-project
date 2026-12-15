@@ -10,8 +10,14 @@ frontend/dist/
 # Backend
 backend/bin/
 
-# Uploaded product files (never commit)
-storage/
+# Uploaded product files (never commit). Anchored so the Go package
+# backend/internal/storage/ is NOT ignored.
+/storage/
+/backend/storage/
+
+# curl cookie jars from manual testing (contain session tokens)
+jar
+*.cookies
 
 # Logs
 *.log

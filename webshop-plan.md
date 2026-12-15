@@ -26,9 +26,10 @@ The block most likely came from the unclear buying flow. That flow is now decide
 | ✅ Done         | Schema: 13 tables (catalog, admins, sessions, audit log, settings, inventory), tested end to end      |
 | ✅ Done         | Docker Compose: MySQL → migrate → API                                                                  |
 | ✅ Done         | Milestone 1: catalog API (sqlc, public endpoints, seed data, tests): PR #2                            |
+| ✅ Done         | Milestone 2: admin auth (sessions, roles, superadmin management): PR #3                               |
 | 🟡 Mock only    | Storefront UI (Vite + React + TS + Tailwind) on `mockData.ts`, not calling the API yet: PR #1         |
-| 🚧 In progress  | Milestone 2: admin auth (branch `feature/admin-auth`)                                                  |
-| ❌ Missing      | Admin catalog management, sales side (orders, payments, downloads), uploads, real frontend             |
+| 🚧 In progress  | Milestone 3: admin catalog management (branch `feature/admin-catalog`)                                 |
+| ❌ Missing      | Sales side (orders, payments, downloads), real frontend                                                |
 
 ---
 
@@ -39,8 +40,8 @@ One milestone ≈ one branch / PR.
 | #  | Milestone                | Summary                                                                 | Status |
 |----|--------------------------|-------------------------------------------------------------------------|--------|
 | 1  | Catalog API              | Go ↔ MySQL via sqlc, public read endpoints, dev seed data, tests        | ✅ |
-| 2  | Admin auth               | Superadmin bootstrap, login, sessions, role-checking middleware         | 🚧 |
-| 3  | Admin catalog management | CRUD, publish/archive, inventory, uploads, audit log                    | ⬜ |
+| 2  | Admin auth               | Superadmin bootstrap, login, sessions, role-checking middleware         | ✅ |
+| 3  | Admin catalog management | CRUD, publish/archive, inventory, uploads, audit log                    | 🚧 |
 | 4  | Sales + Stripe           | Orders, stock reservation, Checkout Session, webhooks                   | ⬜ |
 | 5  | Delivery                 | Download endpoint, emails, success page                                 | ⬜ |
 | 6  | Frontend                 | Storefront, cart, checkout redirect, admin panel                        | 🟡 mock UI |
@@ -54,16 +55,20 @@ One milestone ≈ one branch / PR.
 - [x] Logout.
 - [x] Superadmin management of admins.
 - [x] Extras: change own password, CSRF guard (SameSite=Strict + Origin check), audit log for logins and account changes, integration tests.
-- [ ] PR opened and merged.
+- [x] PR opened and merged (#3).
 
 Details: see section 5.
 
 ### Milestone 3: Admin catalog management
-- [ ] CRUD for products, types, categories and tags.
-- [ ] Publish and archive.
-- [ ] Inventory edits.
-- [ ] Uploads of preview media and product files to local `STORAGE_DIR` (`storage_key`, sha256 checksum).
-- [ ] Write every change to `audit_logs`.
+- [x] CRUD for products, types, categories and tags.
+- [x] Publish and archive (`POST …/status`; publishing needs a downloadable file).
+- [x] Inventory edits (can't go below reserved + sold).
+- [x] Uploads of preview media and product files to local `STORAGE_DIR` (`storage_key`, sha256 checksum).
+- [x] Write every change to `audit_logs`.
+- [x] Extras: public `GET /api/media/…` for previews (+ `url` in product responses), admin file download, integration tests.
+- [ ] PR opened and merged.
+
+Details: see section 6.
 
 ### Milestone 4: Sales + Stripe
 
@@ -258,3 +263,39 @@ Applied with `docker compose exec db mysql` (command documented in the README).
 - [x] `create-superadmin` works, rejects duplicates and weak passwords.
 - [x] Manual `curl`: login sets the cookie, `me` works, logout → `me` returns 401.
 - [ ] Same checks against Docker Compose (`docker compose exec backend /app/server create-superadmin …`).
+
+---
+
+## 6. Milestone 3: Admin catalog management (implementation)
+
+- **Branch:** `feature/admin-catalog`, from `main`. No new dependencies, no migration (the schema already had every table).
+
+### 6.1 Files
+
+| File                                    | Purpose                                                                                 |
+|-----------------------------------------|-----------------------------------------------------------------------------------------|
+| `backend/db/queries/admin_catalog.sql`  | Admin queries: all statuses, taxonomy CRUD, links, inventory, media, files              |
+| `backend/internal/storage/`             | Local disk storage: atomic writes (temp file + rename), streaming sha256, size limit, safe keys |
+| `backend/internal/api/admin_taxonomy.go`| Product types, categories (cycle check), tags                                           |
+| `backend/internal/api/admin_products.go`| Product CRUD, status changes, inventory                                                 |
+| `backend/internal/api/admin_uploads.go` | Media and file uploads (streamed multipart), public media serving, admin download       |
+| `backend/internal/api/admin_helpers.go` | PATCH fields (absent / null / value), slugs, MySQL error → HTTP status mapping          |
+| `backend/internal/config/config.go`     | `STORAGE_DIR`, `MAX_IMAGE_MB` (10), `MAX_FILE_MB` (512)                                 |
+
+### 6.2 Rules
+
+- New products are **DRAFT**; only drafts can be deleted (published / archived ones may have buyers later).
+- Publishing needs an active product type and at least one READY `PURCHASE_REQUIRED` file; the last such file of a published product can't be deleted or hidden.
+- Re-publishing keeps the first `published_at`.
+- `stock_total` can't go below `stock_reserved + stock_sold`.
+- Exactly one primary image per product: the first upload becomes primary, deleting it promotes the next.
+- Images are checked by content (PNG/JPEG/GIF/WebP), not by file name; previews are public, product files never are.
+- Uploads stream to disk and get a 30-minute deadline (the server's normal timeouts are 15 s).
+- Errors: validation **400**, unknown id **404**, duplicate slug/SKU or rule violation **409**, too large **413**, wrong type **415**.
+
+### 6.3 Verification Checklist
+
+- [x] `go vet ./... && TEST_DB_DSN=... go test ./...` passes (`TestAdminCatalogIntegration`: taxonomy, product CRUD, publish rules, media + primary handling, files + checksum, inventory, archive/delete, exact audit counts).
+- [x] `sqlc generate` leaves the earlier generated code unchanged.
+- [x] Real server: 300 MB upload over a throttled 20 s connection succeeds; sha256 matches.
+- [x] Same checks against Docker Compose (tests against the compose DB + end-to-end smoke run against the container).

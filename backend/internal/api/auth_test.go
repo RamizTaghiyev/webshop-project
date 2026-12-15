@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/RamizTaghiyev/webshop-project/backend/internal/auth"
-	"github.com/RamizTaghiyev/webshop-project/backend/internal/config"
 	"github.com/RamizTaghiyev/webshop-project/backend/internal/db"
 )
 
@@ -74,7 +73,7 @@ func decode[T any](t *testing.T, rec *httptest.ResponseRecorder) T {
 
 func TestAdminAuthIntegration(t *testing.T) {
 	conn := newTestDB(t)
-	a := authHarness{t: t, conn: conn, h: NewServer(conn, config.Auth{SessionTTL: time.Hour}).Handler()}
+	a := authHarness{t: t, conn: conn, h: newTestHandler(t, conn)}
 	ctx := context.Background()
 	q := db.New(conn)
 

@@ -24,8 +24,9 @@ Products have limited stock (a fixed number of copies per product).
 backend/
   main.go               config -> MySQL pool -> HTTP server (graceful shutdown)
   cli.go                CLI subcommands (create-superadmin)
-  internal/config/      env vars (PORT, DB_*, ADMIN_SESSION_TTL, COOKIE_SECURE)
+  internal/config/      env vars (PORT, DB_*, ADMIN_SESSION_TTL, COOKIE_SECURE, STORAGE_DIR, MAX_*_MB)
   internal/auth/        bcrypt passwords, session tokens, validation
+  internal/storage/     uploaded files on local disk (STORAGE_DIR)
   internal/api/         HTTP handlers + tests
   internal/db/          sqlc-generated code (do not edit; regenerate)
   db/migrations/        golang-migrate schema files
@@ -53,6 +54,7 @@ All responses are JSON; errors look like `{"error": "..."}`. Prices are in minor
 | `GET /api/products/{slug}` | One published product with `media`, `categories`, `tags`. **404** for drafts/archived/unknown. |
 | `GET /api/product-types` | Active product types: `{items}` |
 | `GET /api/categories` | Active categories, flat with `parent_id`: `{items}` |
+| `GET /api/media/{...}` | Preview images uploaded by admins. Images in product responses carry a `url` (null for seed placeholders). |
 
 ```sh
 curl 'localhost:8080/api/products?q=tree&sort=price_asc&limit=5'
@@ -85,10 +87,42 @@ POST/PATCH requests with a foreign `Origin` header are rejected (CSRF). Admin lo
 to `audit_logs`.
 
 Settings: `ADMIN_SESSION_TTL` (default `12h`), `COOKIE_SECURE=true` when served over HTTPS.
+Upload limits: `MAX_IMAGE_MB` (default 10), `MAX_FILE_MB` (default 512).
 
 ```sh
 curl -c jar -H 'Content-Type: application/json' -d '{"login":"alice","password":"..."}' localhost:8080/api/admin/login
 curl -b jar localhost:8080/api/admin/me
+```
+
+## Admin catalog management
+Any signed-in admin (ADMIN or SUPERADMIN). JSON bodies unless noted; every change is written to `audit_logs`.
+PATCH bodies are partial: a missing key keeps the value, `null` clears it.
+
+| Endpoint | Notes |
+|---|---|
+| `GET/POST /api/admin/product-types`, `PATCH/DELETE …/{id}` | `name`, `slug` (derived from the name if omitted), `description`, `is_active`. DELETE → **409** while products use it. |
+| `GET/POST /api/admin/categories`, `PATCH/DELETE …/{id}` | Also `parent_id` (no cycles), `sort_order`. DELETE → **409** while it has subcategories. |
+| `GET/POST /api/admin/tags`, `PATCH/DELETE …/{id}` | `name`, `slug`. DELETE removes it from products. |
+| `GET /api/admin/products` | Every status. Query: `status`, `q` (name, SKU, slug), `page`, `limit`. |
+| `POST /api/admin/products` | `name`, `price_minor`, `product_type_id` required; `slug`, `sku`, `short_description`, `description`, `currency` (USD), `category_ids`, `tag_ids`, `stock_total`. Creates a **DRAFT**. |
+| `GET/PATCH /api/admin/products/{id}` | Full product with stock, media and files. PATCH `category_ids` / `tag_ids` replace the lists. |
+| `POST /api/admin/products/{id}/status` | `{"status": "DRAFT" \| "PUBLISHED" \| "ARCHIVED"}`. Publishing needs an active type and a `PURCHASE_REQUIRED` file (**409** otherwise); re-publishing keeps the first `published_at`. |
+| `PUT /api/admin/products/{id}/inventory` | `{"stock_total": n}`; **409** below reserved + sold. |
+| `DELETE /api/admin/products/{id}` | Drafts only (**409** otherwise: archive instead). Removes its stored files. |
+| `POST /api/admin/products/{id}/media` | multipart: `file` (PNG/JPEG/GIF/WebP, ≤ `MAX_IMAGE_MB`), `alt_text`, `is_primary`, `sort_order`. The first image becomes primary. |
+| `PATCH/DELETE /api/admin/media/{id}` | `alt_text`, `sort_order`, `is_primary: true`. Deleting the primary promotes the next image. |
+| `POST /api/admin/products/{id}/files` | multipart: `file` (≤ `MAX_FILE_MB`), `access_level` (`PURCHASE_REQUIRED` default, `PUBLIC`, `ADMIN_ONLY`). Stored with its sha256. |
+| `PATCH/DELETE /api/admin/files/{id}` | `access_level`. The last downloadable file of a published product can't be removed (**409**). |
+| `GET /api/admin/files/{id}/download` | Admin download. |
+
+Uploads go to `STORAGE_DIR` (default `./storage`, i.e. `backend/storage` with `go run`; `/app/storage` in Docker),
+as `media/<product>/<id>.<ext>` (public previews) and `files/<product>/<id>.<ext>` (never public).
+
+```sh
+curl -b jar -H 'Content-Type: application/json' -d '{"name":"My Pack","price_minor":900,"product_type_id":"<type id>","stock_total":10}' localhost:8080/api/admin/products
+curl -b jar -F file=@cover.png -F alt_text='Cover' localhost:8080/api/admin/products/<id>/media
+curl -b jar -F file=@pack.zip localhost:8080/api/admin/products/<id>/files
+curl -b jar -H 'Content-Type: application/json' -d '{"status":"PUBLISHED"}' localhost:8080/api/admin/products/<id>/status
 ```
 
 ## sqlc
