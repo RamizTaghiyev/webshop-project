@@ -117,7 +117,7 @@ Details: see section 7.
 - [x] Payment status by polling (sweeper every minute + `GET /api/orders/{id}`): paid, cancelled/expired, refund, late payment.
 - [x] Tests: client unit tests on `httptest`; integration tests on the fake (checkout, polling, sweeper, import).
 - [x] Live check against the demo in a throwaway database: import of 36 items in 3 s, publish, checkout → sandbox Pay Station opens, status polled.
-- [ ] A sandbox payment with a test card (needs a person in the browser).
+- [x] A sandbox payment with a test card: order PAID, Xsolla status `done`, stock 5 → 1 sold (2026-12-16).
 - [x] PR opened and merged (#6).
 
 Details: see section 8.
@@ -422,4 +422,4 @@ Applied with `docker compose exec db mysql` (command documented in the README).
 - [x] Migration 000004 up, down and up again on a fresh database.
 - [x] `grep -ri stripe backend` finds only migrations 000003 and 000004 (history).
 - [x] Live demo, in a throwaway DB: import (36 items, 35 images, 3 s), publish, checkout → sandbox Pay Station loads (200), `provider_status = new` after polling.
-- [ ] Pay with a sandbox test card in the browser → the order turns PAID within a minute.
+- [x] Pay with a sandbox test card in the browser → the order turned PAID (Xsolla order 825034823, status `done`; stock 1 sold, 4 available).
