@@ -29,7 +29,7 @@ The block most likely came from the unclear buying flow. That flow is now decide
 | ✅ Done         | Milestone 2: admin auth (sessions, roles, superadmin management): PR #3                               |
 | 🟡 Mock only    | Storefront UI (Vite + React + TS + Tailwind) on `mockData.ts`, not calling the API yet: PR #1         |
 | ✅ Done         | Milestone 3: admin catalog management (CRUD, publishing, inventory, uploads, audit log): PR #4        |
-| 🚧 In progress  | Milestone 4: sales + Stripe Checkout (branch `feature/sales-stripe`)                                   |
+| ✅ Done         | Milestone 4: sales + Stripe Checkout (orders, stock holds, webhooks, sweeper): PR #5                  |
 | ❌ Missing      | Delivery (downloads, emails), real frontend                                                            |
 
 ---
@@ -43,7 +43,7 @@ One milestone ≈ one branch / PR.
 | 1  | Catalog API              | Go ↔ MySQL via sqlc, public read endpoints, dev seed data, tests        | ✅ |
 | 2  | Admin auth               | Superadmin bootstrap, login, sessions, role-checking middleware         | ✅ |
 | 3  | Admin catalog management | CRUD, publish/archive, inventory, uploads, audit log                    | ✅ |
-| 4  | Sales + Stripe           | Orders, stock reservation, Checkout Session, webhooks                   | 🚧 |
+| 4  | Sales + Stripe           | Orders, stock reservation, Checkout Session, webhooks                   | ✅ |
 | 5  | Delivery                 | Download endpoint, emails, success page                                 | ⬜ |
 | 6  | Frontend                 | Storefront, cart, checkout redirect, admin panel                        | 🟡 mock UI |
 | 7  | Portfolio polish         | CI, README, rate limiting, optional deploy                              | ⬜ |
@@ -100,7 +100,7 @@ Details: see section 6.
 - [x] Webhook: `checkout.session.completed`
 - [x] Webhook: `checkout.session.expired`
 - [x] Sweeper job for stale reservations
-- [ ] PR opened and merged.
+- [x] PR opened and merged (#5, together with the backend restructure).
 
 Details: see section 7.
 
@@ -307,7 +307,7 @@ Applied with `docker compose exec db mysql` (command documented in the README).
 
 ---
 
-## 7. Milestone 4: Sales + Stripe (implementation)
+## 7. Milestone 4: Sales + Stripe (implementation) ✅ (merged in PR #5)
 
 - **Branch:** `feature/sales-stripe`, from `main`. New dependency: `github.com/stripe/stripe-go/v87`.
 
