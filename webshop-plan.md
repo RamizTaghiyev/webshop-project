@@ -32,7 +32,7 @@ The block most likely came from the unclear buying flow. That flow is now decide
 | 🟡 Mock only    | Storefront UI (Vite + React + TS + Tailwind) on `mockData.ts`, not calling the API yet: PR #1         |
 | ✅ Done         | Milestone 3: admin catalog management (CRUD, publishing, inventory, uploads, audit log): PR #4        |
 | ✅ Done         | Milestone 4: sales + Stripe Checkout (orders, stock holds, webhooks, sweeper): PR #5                  |
-| 🚧 In progress  | Milestone 4b: Stripe → Xsolla demo (branch `feature/xsolla`)                                           |
+| ✅ Done         | Milestone 4b: Stripe → Xsolla demo (catalog import, Pay Station, status polling): PR #6                |
 | ❌ Missing      | Delivery (downloads, emails), real frontend                                                            |
 
 ---
@@ -47,7 +47,7 @@ One milestone ≈ one branch / PR.
 | 2  | Admin auth               | Superadmin bootstrap, login, sessions, role-checking middleware         | ✅ |
 | 3  | Admin catalog management | CRUD, publish/archive, inventory, uploads, audit log                    | ✅ |
 | 4  | Sales + Stripe           | Orders, stock reservation, Checkout Session, webhooks                   | ✅ |
-| 4b | Stripe → Xsolla (demo)   | Remove Stripe; import the Xsolla demo catalog, Pay Station checkout, status polling | 🚧 |
+| 4b | Stripe → Xsolla (demo)   | Remove Stripe; import the Xsolla demo catalog, Pay Station checkout, status polling | ✅ |
 | 5  | Delivery                 | Download endpoint, emails, success page                                 | ⬜ |
 | 6  | Frontend                 | Storefront, cart, checkout redirect, admin panel                        | 🟡 mock UI |
 | 7  | Portfolio polish         | CI, README, rate limiting, optional deploy                              | ⬜ |
@@ -118,7 +118,7 @@ Details: see section 7.
 - [x] Tests: client unit tests on `httptest`; integration tests on the fake (checkout, polling, sweeper, import).
 - [x] Live check against the demo in a throwaway database: import of 36 items in 3 s, publish, checkout → sandbox Pay Station opens, status polled.
 - [ ] A sandbox payment with a test card (needs a person in the browser).
-- [ ] PR opened and merged.
+- [x] PR opened and merged (#6).
 
 Details: see section 8.
 
@@ -360,7 +360,7 @@ Applied with `docker compose exec db mysql` (command documented in the README).
 
 ---
 
-## 8. Milestone 4b: Replace Stripe with Xsolla (implementation)
+## 8. Milestone 4b: Replace Stripe with Xsolla (implementation) ✅ (merged in PR #6)
 
 - **Branch:** `feature/xsolla`, from `main`. The `stripe-go` dependency is removed, and nothing new replaces it: `net/http` only.
 - **Mode, as the user decided:** Xsolla's **public demo project `44056`**, **sandbox**, **no credentials, no changes on Xsolla's side**. That rules out the admin API (pushing products, server-side tokens) and webhooks, so:
