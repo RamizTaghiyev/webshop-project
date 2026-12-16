@@ -127,6 +127,62 @@ func (q *Queries) AdminGetProduct(ctx context.Context, id string) (AdminGetProdu
 	return i, err
 }
 
+const adminGetProductType = `-- name: AdminGetProductType :one
+SELECT pt.id, pt.name, pt.slug, pt.description, pt.is_active, pt.created_at, (SELECT COUNT(*) FROM products p WHERE p.product_type_id = pt.id) AS product_count
+FROM product_types pt WHERE pt.id = ?
+`
+
+type AdminGetProductTypeRow struct {
+	ID           string
+	Name         string
+	Slug         string
+	Description  sql.NullString
+	IsActive     bool
+	CreatedAt    time.Time
+	ProductCount int64
+}
+
+func (q *Queries) AdminGetProductType(ctx context.Context, id string) (AdminGetProductTypeRow, error) {
+	row := q.db.QueryRowContext(ctx, adminGetProductType, id)
+	var i AdminGetProductTypeRow
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Slug,
+		&i.Description,
+		&i.IsActive,
+		&i.CreatedAt,
+		&i.ProductCount,
+	)
+	return i, err
+}
+
+const adminGetTag = `-- name: AdminGetTag :one
+SELECT t.id, t.name, t.slug, t.created_at, (SELECT COUNT(*) FROM product_tags pt WHERE pt.tag_id = t.id) AS product_count
+FROM tags t WHERE t.id = ?
+`
+
+type AdminGetTagRow struct {
+	ID           string
+	Name         string
+	Slug         string
+	CreatedAt    time.Time
+	ProductCount int64
+}
+
+func (q *Queries) AdminGetTag(ctx context.Context, id string) (AdminGetTagRow, error) {
+	row := q.db.QueryRowContext(ctx, adminGetTag, id)
+	var i AdminGetTagRow
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Slug,
+		&i.CreatedAt,
+		&i.ProductCount,
+	)
+	return i, err
+}
+
 const adminListCategories = `-- name: AdminListCategories :many
 
 SELECT id, parent_id, name, slug, description, sort_order, is_active, created_at, updated_at FROM categories ORDER BY sort_order, name

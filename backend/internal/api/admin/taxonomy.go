@@ -1,4 +1,4 @@
-package api
+package admin
 
 // Admin CRUD for product types, categories and tags. Every change is audited.
 
@@ -11,11 +11,12 @@ import (
 
 	"github.com/RamizTaghiyev/webshop-project/backend/internal/auth"
 	"github.com/RamizTaghiyev/webshop-project/backend/internal/db"
+	"github.com/RamizTaghiyev/webshop-project/backend/internal/httpx"
 )
 
 // ---------- product types ----------
 
-type AdminProductType struct {
+type ProductType struct {
 	ID           string    `json:"id"`
 	Name         string    `json:"name"`
 	Slug         string    `json:"slug"`
@@ -23,6 +24,13 @@ type AdminProductType struct {
 	IsActive     bool      `json:"is_active"`
 	ProductCount int64     `json:"product_count"`
 	CreatedAt    time.Time `json:"created_at"`
+}
+
+func productTypeView(t db.AdminListProductTypesRow) ProductType {
+	return ProductType{
+		ID: t.ID, Name: t.Name, Slug: t.Slug, Description: httpx.NullString(t.Description),
+		IsActive: t.IsActive, ProductCount: t.ProductCount, CreatedAt: t.CreatedAt,
+	}
 }
 
 type productTypeInput struct {
@@ -56,53 +64,50 @@ func (in productTypeInput) fields() []string {
 	return setFields(map[string]bool{"name": in.Name.Set, "slug": in.Slug.Set, "description": in.Description.Set, "is_active": in.IsActive.Set})
 }
 
-func (s *Server) handleAdminListProductTypes(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.q.AdminListProductTypes(r.Context())
+func (h *Handler) handleListProductTypes(w http.ResponseWriter, r *http.Request) {
+	rows, err := h.q.AdminListProductTypes(r.Context())
 	if err != nil {
-		serverError(w, "list product types", err)
+		httpx.ServerError(w, "list product types", err)
 		return
 	}
-	out := make([]AdminProductType, 0, len(rows))
+	out := make([]ProductType, 0, len(rows))
 	for _, t := range rows {
-		out = append(out, AdminProductType{
-			ID: t.ID, Name: t.Name, Slug: t.Slug, Description: nullString(t.Description),
-			IsActive: t.IsActive, ProductCount: t.ProductCount, CreatedAt: t.CreatedAt,
-		})
+		out = append(out, productTypeView(t))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": out})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"items": out})
 }
 
-func (s *Server) handleCreateProductType(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) handleCreateProductType(w http.ResponseWriter, r *http.Request) {
 	var in productTypeInput
-	if !decodeJSON(w, r, &in) {
+	if !httpx.DecodeJSON(w, r, &in) {
 		return
 	}
 	t := db.ProductType{ID: auth.NewID(), IsActive: true}
 	err := in.apply(&t)
 	if err == nil {
-		err = s.inTx(r.Context(), func(q *db.Queries) error {
+		err = h.inTx(r.Context(), func(q *db.Queries) error {
 			if err := q.CreateProductType(r.Context(), db.CreateProductTypeParams{
 				ID: t.ID, Name: t.Name, Slug: t.Slug, Description: t.Description, IsActive: t.IsActive,
 			}); err != nil {
 				return err
 			}
-			return s.auditTx(r, q, "product_type.create", "product_type", t.ID, map[string]any{"name": t.Name, "slug": t.Slug})
+			return auditTx(r, q, "product_type.create", "product_type", t.ID, map[string]any{"name": t.Name, "slug": t.Slug})
 		})
 	}
 	if err != nil {
-		writeDBError(w, "create product type", err)
+		httpx.WriteErr(w, "create product type", err)
 		return
 	}
-	s.writeProductType(w, r, http.StatusCreated, t.ID)
+	h.writeProductType(w, r, http.StatusCreated, t.ID)
 }
 
-func (s *Server) handleUpdateProductType(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) handleUpdateProductType(w http.ResponseWriter, r *http.Request) {
 	var in productTypeInput
-	if !decodeJSON(w, r, &in) {
+	if !httpx.DecodeJSON(w, r, &in) {
 		return
 	}
 	id := r.PathValue("id")
-	err := s.inTx(r.Context(), func(q *db.Queries) error {
+	err := h.inTx(r.Context(), func(q *db.Queries) error {
 		t, err := q.GetProductType(r.Context(), id)
 		if err != nil {
 			return err
@@ -115,42 +120,33 @@ func (s *Server) handleUpdateProductType(w http.ResponseWriter, r *http.Request)
 		}); err != nil {
 			return err
 		}
-		return s.auditTx(r, q, "product_type.update", "product_type", id, map[string]any{"fields": in.fields()})
+		return auditTx(r, q, "product_type.update", "product_type", id, map[string]any{"fields": in.fields()})
 	})
 	if err != nil {
-		writeDBError(w, "update product type", err)
+		httpx.WriteErr(w, "update product type", err)
 		return
 	}
-	s.writeProductType(w, r, http.StatusOK, id)
+	h.writeProductType(w, r, http.StatusOK, id)
 }
 
 // DELETE fails with 409 while products still use the type (deactivate it instead).
-func (s *Server) handleDeleteProductType(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) handleDeleteProductType(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	s.deleteRow(w, r, "product_type", id, func(q *db.Queries) (int64, error) { return q.DeleteProductType(r.Context(), id) })
+	h.deleteRow(w, r, "product_type", id, func(q *db.Queries) (int64, error) { return q.DeleteProductType(r.Context(), id) })
 }
 
-func (s *Server) writeProductType(w http.ResponseWriter, r *http.Request, status int, id string) {
-	rows, err := s.q.AdminListProductTypes(r.Context())
+func (h *Handler) writeProductType(w http.ResponseWriter, r *http.Request, status int, id string) {
+	t, err := h.q.AdminGetProductType(r.Context(), id)
 	if err != nil {
-		serverError(w, "load product type", err)
+		httpx.WriteErr(w, "load product type", err)
 		return
 	}
-	for _, t := range rows {
-		if t.ID == id {
-			writeJSON(w, status, AdminProductType{
-				ID: t.ID, Name: t.Name, Slug: t.Slug, Description: nullString(t.Description),
-				IsActive: t.IsActive, ProductCount: t.ProductCount, CreatedAt: t.CreatedAt,
-			})
-			return
-		}
-	}
-	notFound(w)
+	httpx.WriteJSON(w, status, productTypeView(db.AdminListProductTypesRow(t)))
 }
 
 // ---------- categories ----------
 
-type AdminCategory struct {
+type Category struct {
 	ID          string    `json:"id"`
 	ParentID    *string   `json:"parent_id"`
 	Name        string    `json:"name"`
@@ -162,10 +158,10 @@ type AdminCategory struct {
 	UpdatedAt   time.Time `json:"updated_at"`
 }
 
-func adminCategory(c db.Category) AdminCategory {
-	return AdminCategory{
-		ID: c.ID, ParentID: nullString(c.ParentID), Name: c.Name, Slug: c.Slug,
-		Description: nullString(c.Description), SortOrder: c.SortOrder, IsActive: c.IsActive,
+func categoryView(c db.Category) Category {
+	return Category{
+		ID: c.ID, ParentID: httpx.NullString(c.ParentID), Name: c.Name, Slug: c.Slug,
+		Description: httpx.NullString(c.Description), SortOrder: c.SortOrder, IsActive: c.IsActive,
 		CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt,
 	}
 }
@@ -201,7 +197,7 @@ func (in categoryInput) apply(ctx context.Context, q *db.Queries, c *db.Category
 	}
 	if in.SortOrder.Set && !in.SortOrder.Null {
 		if in.SortOrder.V < 0 {
-			return invalid("sort_order must be 0 or more")
+			return httpx.Invalid("sort_order must be 0 or more")
 		}
 		c.SortOrder = in.SortOrder.V
 	}
@@ -215,11 +211,11 @@ func (in categoryInput) apply(ctx context.Context, q *db.Queries, c *db.Category
 			c.ParentID = sql.NullString{String: in.ParentID.V, Valid: true}
 			for p, depth := in.ParentID.V, 0; p != ""; depth++ {
 				if p == c.ID || depth > 100 {
-					return invalid("parent_id would make a cycle")
+					return httpx.Invalid("parent_id would make a cycle")
 				}
 				parent, err := q.GetCategory(ctx, p)
 				if errors.Is(err, sql.ErrNoRows) {
-					return invalid("parent_id: no such category")
+					return httpx.Invalid("parent_id: no such category")
 				}
 				if err != nil {
 					return err
@@ -231,26 +227,26 @@ func (in categoryInput) apply(ctx context.Context, q *db.Queries, c *db.Category
 	return nil
 }
 
-func (s *Server) handleAdminListCategories(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.q.AdminListCategories(r.Context())
+func (h *Handler) handleListCategories(w http.ResponseWriter, r *http.Request) {
+	rows, err := h.q.AdminListCategories(r.Context())
 	if err != nil {
-		serverError(w, "list categories", err)
+		httpx.ServerError(w, "list categories", err)
 		return
 	}
-	out := make([]AdminCategory, 0, len(rows))
+	out := make([]Category, 0, len(rows))
 	for _, c := range rows {
-		out = append(out, adminCategory(c))
+		out = append(out, categoryView(c))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": out})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"items": out})
 }
 
-func (s *Server) handleCreateCategory(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) handleCreateCategory(w http.ResponseWriter, r *http.Request) {
 	var in categoryInput
-	if !decodeJSON(w, r, &in) {
+	if !httpx.DecodeJSON(w, r, &in) {
 		return
 	}
 	c := db.Category{ID: auth.NewID(), IsActive: true}
-	err := s.inTx(r.Context(), func(q *db.Queries) error {
+	err := h.inTx(r.Context(), func(q *db.Queries) error {
 		if err := in.apply(r.Context(), q, &c); err != nil {
 			return err
 		}
@@ -260,22 +256,22 @@ func (s *Server) handleCreateCategory(w http.ResponseWriter, r *http.Request) {
 		}); err != nil {
 			return err
 		}
-		return s.auditTx(r, q, "category.create", "category", c.ID, map[string]any{"name": c.Name, "slug": c.Slug})
+		return auditTx(r, q, "category.create", "category", c.ID, map[string]any{"name": c.Name, "slug": c.Slug})
 	})
 	if err != nil {
-		writeDBError(w, "create category", err)
+		httpx.WriteErr(w, "create category", err)
 		return
 	}
-	s.writeCategory(w, r, http.StatusCreated, c.ID)
+	h.writeCategory(w, r, http.StatusCreated, c.ID)
 }
 
-func (s *Server) handleUpdateCategory(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) handleUpdateCategory(w http.ResponseWriter, r *http.Request) {
 	var in categoryInput
-	if !decodeJSON(w, r, &in) {
+	if !httpx.DecodeJSON(w, r, &in) {
 		return
 	}
 	id := r.PathValue("id")
-	err := s.inTx(r.Context(), func(q *db.Queries) error {
+	err := h.inTx(r.Context(), func(q *db.Queries) error {
 		c, err := q.GetCategory(r.Context(), id)
 		if err != nil {
 			return err
@@ -289,33 +285,33 @@ func (s *Server) handleUpdateCategory(w http.ResponseWriter, r *http.Request) {
 		}); err != nil {
 			return err
 		}
-		return s.auditTx(r, q, "category.update", "category", id, map[string]any{"fields": in.fields()})
+		return auditTx(r, q, "category.update", "category", id, map[string]any{"fields": in.fields()})
 	})
 	if err != nil {
-		writeDBError(w, "update category", err)
+		httpx.WriteErr(w, "update category", err)
 		return
 	}
-	s.writeCategory(w, r, http.StatusOK, id)
+	h.writeCategory(w, r, http.StatusOK, id)
 }
 
 // DELETE fails with 409 while the category has subcategories; product links are removed.
-func (s *Server) handleDeleteCategory(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) handleDeleteCategory(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	s.deleteRow(w, r, "category", id, func(q *db.Queries) (int64, error) { return q.DeleteCategory(r.Context(), id) })
+	h.deleteRow(w, r, "category", id, func(q *db.Queries) (int64, error) { return q.DeleteCategory(r.Context(), id) })
 }
 
-func (s *Server) writeCategory(w http.ResponseWriter, r *http.Request, status int, id string) {
-	c, err := s.q.GetCategory(r.Context(), id)
+func (h *Handler) writeCategory(w http.ResponseWriter, r *http.Request, status int, id string) {
+	c, err := h.q.GetCategory(r.Context(), id)
 	if err != nil {
-		writeDBError(w, "load category", err)
+		httpx.WriteErr(w, "load category", err)
 		return
 	}
-	writeJSON(w, status, adminCategory(c))
+	httpx.WriteJSON(w, status, categoryView(c))
 }
 
 // ---------- tags ----------
 
-type AdminTag struct {
+type Tag struct {
 	ID           string    `json:"id"`
 	Name         string    `json:"name"`
 	Slug         string    `json:"slug"`
@@ -323,9 +319,17 @@ type AdminTag struct {
 	CreatedAt    time.Time `json:"created_at"`
 }
 
+func tagView(t db.AdminListTagsRow) Tag {
+	return Tag{ID: t.ID, Name: t.Name, Slug: t.Slug, ProductCount: t.ProductCount, CreatedAt: t.CreatedAt}
+}
+
 type tagInput struct {
 	Name opt[string] `json:"name"`
 	Slug opt[string] `json:"slug"`
+}
+
+func (in tagInput) fields() []string {
+	return setFields(map[string]bool{"name": in.Name.Set, "slug": in.Slug.Set})
 }
 
 func (in tagInput) apply(t *db.Tag) error {
@@ -339,48 +343,48 @@ func (in tagInput) apply(t *db.Tag) error {
 	return err
 }
 
-func (s *Server) handleAdminListTags(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.q.AdminListTags(r.Context())
+func (h *Handler) handleListTags(w http.ResponseWriter, r *http.Request) {
+	rows, err := h.q.AdminListTags(r.Context())
 	if err != nil {
-		serverError(w, "list tags", err)
+		httpx.ServerError(w, "list tags", err)
 		return
 	}
-	out := make([]AdminTag, 0, len(rows))
+	out := make([]Tag, 0, len(rows))
 	for _, t := range rows {
-		out = append(out, AdminTag{ID: t.ID, Name: t.Name, Slug: t.Slug, ProductCount: t.ProductCount, CreatedAt: t.CreatedAt})
+		out = append(out, tagView(t))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": out})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"items": out})
 }
 
-func (s *Server) handleCreateTag(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) handleCreateTag(w http.ResponseWriter, r *http.Request) {
 	var in tagInput
-	if !decodeJSON(w, r, &in) {
+	if !httpx.DecodeJSON(w, r, &in) {
 		return
 	}
 	t := db.Tag{ID: auth.NewID()}
 	err := in.apply(&t)
 	if err == nil {
-		err = s.inTx(r.Context(), func(q *db.Queries) error {
+		err = h.inTx(r.Context(), func(q *db.Queries) error {
 			if err := q.CreateTag(r.Context(), db.CreateTagParams{ID: t.ID, Name: t.Name, Slug: t.Slug}); err != nil {
 				return err
 			}
-			return s.auditTx(r, q, "tag.create", "tag", t.ID, map[string]any{"name": t.Name, "slug": t.Slug})
+			return auditTx(r, q, "tag.create", "tag", t.ID, map[string]any{"name": t.Name, "slug": t.Slug})
 		})
 	}
 	if err != nil {
-		writeDBError(w, "create tag", err)
+		httpx.WriteErr(w, "create tag", err)
 		return
 	}
-	s.writeTag(w, r, http.StatusCreated, t.ID)
+	h.writeTag(w, r, http.StatusCreated, t.ID)
 }
 
-func (s *Server) handleUpdateTag(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) handleUpdateTag(w http.ResponseWriter, r *http.Request) {
 	var in tagInput
-	if !decodeJSON(w, r, &in) {
+	if !httpx.DecodeJSON(w, r, &in) {
 		return
 	}
 	id := r.PathValue("id")
-	err := s.inTx(r.Context(), func(q *db.Queries) error {
+	err := h.inTx(r.Context(), func(q *db.Queries) error {
 		t, err := q.GetTag(r.Context(), id)
 		if err != nil {
 			return err
@@ -391,39 +395,33 @@ func (s *Server) handleUpdateTag(w http.ResponseWriter, r *http.Request) {
 		if err := q.UpdateTag(r.Context(), db.UpdateTagParams{Name: t.Name, Slug: t.Slug, ID: id}); err != nil {
 			return err
 		}
-		return s.auditTx(r, q, "tag.update", "tag", id, map[string]any{"fields": setFields(map[string]bool{"name": in.Name.Set, "slug": in.Slug.Set})})
+		return auditTx(r, q, "tag.update", "tag", id, map[string]any{"fields": in.fields()})
 	})
 	if err != nil {
-		writeDBError(w, "update tag", err)
+		httpx.WriteErr(w, "update tag", err)
 		return
 	}
-	s.writeTag(w, r, http.StatusOK, id)
+	h.writeTag(w, r, http.StatusOK, id)
 }
 
 // DELETE removes the tag from every product.
-func (s *Server) handleDeleteTag(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) handleDeleteTag(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	s.deleteRow(w, r, "tag", id, func(q *db.Queries) (int64, error) { return q.DeleteTag(r.Context(), id) })
+	h.deleteRow(w, r, "tag", id, func(q *db.Queries) (int64, error) { return q.DeleteTag(r.Context(), id) })
 }
 
-func (s *Server) writeTag(w http.ResponseWriter, r *http.Request, status int, id string) {
-	rows, err := s.q.AdminListTags(r.Context())
+func (h *Handler) writeTag(w http.ResponseWriter, r *http.Request, status int, id string) {
+	t, err := h.q.AdminGetTag(r.Context(), id)
 	if err != nil {
-		serverError(w, "load tag", err)
+		httpx.WriteErr(w, "load tag", err)
 		return
 	}
-	for _, t := range rows {
-		if t.ID == id {
-			writeJSON(w, status, AdminTag{ID: t.ID, Name: t.Name, Slug: t.Slug, ProductCount: t.ProductCount, CreatedAt: t.CreatedAt})
-			return
-		}
-	}
-	notFound(w)
+	httpx.WriteJSON(w, status, tagView(db.AdminListTagsRow(t)))
 }
 
 // deleteRow runs del and the audit row in one transaction: 204, 404 if nothing was deleted.
-func (s *Server) deleteRow(w http.ResponseWriter, r *http.Request, entity, id string, del func(q *db.Queries) (int64, error)) {
-	err := s.inTx(r.Context(), func(q *db.Queries) error {
+func (h *Handler) deleteRow(w http.ResponseWriter, r *http.Request, entity, id string, del func(q *db.Queries) (int64, error)) {
+	err := h.inTx(r.Context(), func(q *db.Queries) error {
 		n, err := del(q)
 		if err != nil {
 			return err
@@ -431,10 +429,10 @@ func (s *Server) deleteRow(w http.ResponseWriter, r *http.Request, entity, id st
 		if n == 0 {
 			return sql.ErrNoRows
 		}
-		return s.auditTx(r, q, entity+".delete", entity, id, nil)
+		return auditTx(r, q, entity+".delete", entity, id, nil)
 	})
 	if err != nil {
-		writeDBError(w, "delete "+entity, err)
+		httpx.WriteErr(w, "delete "+entity, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

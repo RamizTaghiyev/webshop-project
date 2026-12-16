@@ -10,9 +10,6 @@ package main
 import (
 	"bufio"
 	"context"
-	"database/sql"
-	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -20,7 +17,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/go-sql-driver/mysql"
 	"golang.org/x/term"
 
 	"github.com/RamizTaghiyev/webshop-project/backend/internal/auth"
@@ -80,33 +76,21 @@ func createSuperadmin(args []string) error {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	tx, err := conn.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	q := db.New(conn).WithTx(tx)
-
 	id := auth.NewID()
-	err = q.CreateAdmin(ctx, db.CreateAdminParams{
-		ID: id, Username: *username, Email: addr, PasswordHash: hash, Role: auth.RoleSuperadmin,
-	})
-	if err != nil {
-		var me *mysql.MySQLError
-		if errors.As(err, &me) && me.Number == 1062 {
+	err = db.InTx(ctx, conn, func(q *db.Queries) error {
+		err := q.CreateAdmin(ctx, db.CreateAdminParams{
+			ID: id, Username: *username, Email: addr, PasswordHash: hash, Role: auth.RoleSuperadmin,
+		})
+		if db.IsDuplicateKey(err) {
 			return fmt.Errorf("username %q or email %q is already in use", *username, addr)
 		}
-		return fmt.Errorf("create admin: %w", err)
-	}
-	details, _ := json.Marshal(map[string]string{"username": *username, "via": "cli"})
-	err = q.InsertAuditLog(ctx, db.InsertAuditLogParams{
-		ID: auth.NewID(), Action: "admin.bootstrap", EntityType: "admin_user",
-		EntityID: sql.NullString{String: id, Valid: true}, Details: details,
+		if err != nil {
+			return fmt.Errorf("create admin: %w", err)
+		}
+		return db.Audit(ctx, q, "", "admin.bootstrap", "admin_user", id,
+			map[string]any{"username": *username, "via": "cli"})
 	})
 	if err != nil {
-		return fmt.Errorf("audit log: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
 		return err
 	}
 	fmt.Printf("created superadmin %s (%s), id %s\n", *username, addr, id)

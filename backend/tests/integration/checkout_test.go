@@ -1,4 +1,4 @@
-package api
+package integration
 
 import (
 	"context"
@@ -11,7 +11,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/RamizTaghiyev/webshop-project/backend/internal/api"
+	"github.com/RamizTaghiyev/webshop-project/backend/internal/api/checkout"
 	"github.com/RamizTaghiyev/webshop-project/backend/internal/config"
+	"github.com/RamizTaghiyev/webshop-project/backend/internal/db"
 	"github.com/RamizTaghiyev/webshop-project/backend/internal/payments"
 	"github.com/RamizTaghiyev/webshop-project/backend/internal/storage"
 )
@@ -30,13 +33,13 @@ const (
 	webhookURL  = "/api/stripe/webhook"
 )
 
-func newCheckoutServer(t *testing.T, conn *sql.DB, pay payments.Provider) *Server {
+func newCheckoutServer(t *testing.T, conn *sql.DB, pay payments.Provider) *api.Server {
 	t.Helper()
 	store, err := storage.NewLocal(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	return NewServer(conn, config.Config{Auth: config.Auth{SessionTTL: time.Hour}}, store, pay)
+	return api.NewServer(conn, config.Config{Auth: config.Auth{SessionTTL: time.Hour}}, store, pay)
 }
 
 type stock struct{ reserved, sold int }
@@ -70,13 +73,14 @@ func TestCheckoutIntegration(t *testing.T) {
 	ctx := context.Background()
 	fake := &payments.Fake{}
 	srv := newCheckoutServer(t, conn, fake)
+	q := db.New(conn)
 	a := authHarness{t: t, conn: conn, h: srv.Handler()}
 
-	checkout := func(ids ...string) CheckoutResponse {
+	buy := func(ids ...string) checkout.Response {
 		t.Helper()
 		rec := a.do("POST", checkoutURL, checkoutBody("buyer@example.com", ids...), "")
 		a.expect(rec, 201, "checkout")
-		return decode[CheckoutResponse](t, rec)
+		return decode[checkout.Response](t, rec)
 	}
 	hook := func(ev payments.Event, sig string) {
 		t.Helper()
@@ -92,7 +96,7 @@ func TestCheckoutIntegration(t *testing.T) {
 	})
 
 	t.Run("validation", func(t *testing.T) {
-		many := make([]string, maxCheckoutItems+1)
+		many := make([]string, checkout.MaxItems+1)
 		for i := range many {
 			many[i] = fmt.Sprintf("id-%d", i)
 		}
@@ -129,14 +133,14 @@ func TestCheckoutIntegration(t *testing.T) {
 		}
 	})
 
-	var paid CheckoutResponse
+	var paid checkout.Response
 	t.Run("checkout reserves stock", func(t *testing.T) {
 		before := time.Now()
-		paid = checkout(seedShip, seedTree, seedTree) // duplicate id → one copy
+		paid = buy(seedShip, seedTree, seedTree) // duplicate id → one copy
 		if paid.CheckoutURL != "https://checkout.example/"+paid.OrderID {
 			t.Fatalf("response = %+v", paid)
 		}
-		if d := paid.ExpiresAt.Sub(before); d < checkoutHold-time.Minute || d > checkoutHold+time.Minute {
+		if d := paid.ExpiresAt.Sub(before); d < checkout.HoldDuration-time.Minute || d > checkout.HoldDuration+time.Minute {
 			t.Fatalf("expires in %s", d)
 		}
 		req := fake.Sessions[len(fake.Sessions)-1]
@@ -151,7 +155,7 @@ func TestCheckoutIntegration(t *testing.T) {
 		if s := stockOf(t, conn, seedShip); s != (stock{3, 5}) {
 			t.Fatalf("ship stock = %+v", s)
 		}
-		o, err := srv.q.GetOrder(ctx, paid.OrderID)
+		o, err := q.GetOrder(ctx, paid.OrderID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -159,7 +163,7 @@ func TestCheckoutIntegration(t *testing.T) {
 			o.StripeSessionID.String != session(paid.OrderID) || o.PaidAt.Valid {
 			t.Fatalf("order = %+v", o)
 		}
-		items, _ := srv.q.ListOrderItems(ctx, paid.OrderID)
+		items, _ := q.ListOrderItems(ctx, paid.OrderID)
 		if len(items) != 2 || items[0].ProductName == "" || items[0].UnitPriceMinor <= 0 {
 			t.Fatalf("items = %+v", items)
 		}
@@ -182,7 +186,7 @@ func TestCheckoutIntegration(t *testing.T) {
 		hook(ev, payments.FakeSignature)
 		hook(ev, payments.FakeSignature) // Stripe may deliver twice
 		hook(payments.Event{Kind: payments.EventExpired, OrderID: paid.OrderID}, payments.FakeSignature)
-		o, _ := srv.q.GetOrder(ctx, paid.OrderID)
+		o, _ := q.GetOrder(ctx, paid.OrderID)
 		if o.Status != "PAID" || !o.PaidAt.Valid {
 			t.Fatalf("order = %+v", o)
 		}
@@ -195,7 +199,7 @@ func TestCheckoutIntegration(t *testing.T) {
 	})
 
 	t.Run("expired webhook releases the stock", func(t *testing.T) {
-		c := checkout(seedProd4)
+		c := buy(seedProd4)
 		if s := stockOf(t, conn, seedProd4); s != (stock{1, 0}) {
 			t.Fatalf("stock = %+v", s)
 		}
@@ -254,11 +258,11 @@ func TestCheckoutIntegration(t *testing.T) {
 	})
 
 	t.Run("sweeper releases stale orders only", func(t *testing.T) {
-		stale, grace, fresh := checkout(seedProd4), checkout(seedProd4), checkout(seedProd4)
+		stale, grace, fresh := buy(seedProd4), buy(seedProd4), buy(seedProd4)
 		now := time.Now()
 		for id, at := range map[string]time.Time{
-			stale.OrderID: now.Add(-sweepGrace - time.Minute), // hold ended 6 min ago
-			grace.OrderID: now.Add(-time.Minute),              // ended, but within the grace period
+			stale.OrderID: now.Add(-checkout.SweepGrace - time.Minute), // hold ended 6 min ago
+			grace.OrderID: now.Add(-time.Minute),                       // ended, but within the grace period
 		} {
 			if _, err := conn.Exec("UPDATE orders SET expires_at = ? WHERE id = ?", at.UTC(), id); err != nil {
 				t.Fatal(err)

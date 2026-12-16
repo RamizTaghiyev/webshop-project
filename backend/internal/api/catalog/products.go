@@ -1,4 +1,4 @@
-package api
+package catalog
 
 import (
 	"database/sql"
@@ -7,10 +7,11 @@ import (
 	"time"
 
 	"github.com/RamizTaghiyev/webshop-project/backend/internal/db"
+	"github.com/RamizTaghiyev/webshop-project/backend/internal/httpx"
+	"github.com/RamizTaghiyev/webshop-project/backend/internal/storage"
 )
 
-// Image is a product picture. StorageKey is the file's key in storage; it becomes a URL
-// once media serving exists.
+// Image is a product picture. URL is set for real uploads; StorageKey is the file's key in storage.
 type Image struct {
 	URL        *string `json:"url"` // null until the image is a real upload
 	StorageKey string  `json:"storage_key"`
@@ -73,10 +74,10 @@ type ProductDetail struct {
 	Tags             []Taxon     `json:"tags"`
 }
 
-func (s *Server) handleListProducts(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) handleListProducts(w http.ResponseWriter, r *http.Request) {
 	p, err := parseListParams(r.URL.Query())
 	if err != nil {
-		badRequest(w, err.Error())
+		httpx.BadRequest(w, err.Error())
 		return
 	}
 	out := ProductList{Items: []ProductSummary{}, Page: p.Page, Limit: p.Limit}
@@ -84,31 +85,31 @@ func (s *Server) handleListProducts(w http.ResponseWriter, r *http.Request) {
 	search := booleanSearch(p.Q)
 	if p.Q != "" && search == "" {
 		// Only stopwords, short words or punctuation: nothing can match.
-		writeJSON(w, http.StatusOK, out)
+		httpx.WriteJSON(w, http.StatusOK, out)
 		return
 	}
 
 	ctx := r.Context()
-	out.Total, err = s.q.CountPublishedProducts(ctx, db.CountPublishedProductsParams{
+	out.Total, err = h.q.CountPublishedProducts(ctx, db.CountPublishedProductsParams{
 		TypeSlug: p.Type, CategorySlug: p.Category, TagSlug: p.Tag,
 		Search: search, SearchExpr: search,
 	})
 	if err != nil {
-		serverError(w, "count products", err)
+		httpx.ServerError(w, "count products", err)
 		return
 	}
 	if out.Total == 0 || int64(p.offset()) >= out.Total {
-		writeJSON(w, http.StatusOK, out)
+		httpx.WriteJSON(w, http.StatusOK, out)
 		return
 	}
 
-	rows, err := s.q.ListPublishedProducts(ctx, db.ListPublishedProductsParams{
+	rows, err := h.q.ListPublishedProducts(ctx, db.ListPublishedProductsParams{
 		TypeSlug: p.Type, CategorySlug: p.Category, TagSlug: p.Tag,
 		Search: search, SearchExpr: search, Sort: p.Sort,
 		Limit: int32(p.Limit), Offset: int32(p.offset()),
 	})
 	if err != nil {
-		serverError(w, "list products", err)
+		httpx.ServerError(w, "list products", err)
 		return
 	}
 	for _, row := range rows {
@@ -116,70 +117,70 @@ func (s *Server) handleListProducts(w http.ResponseWriter, r *http.Request) {
 			ID:               row.ID,
 			Name:             row.Name,
 			Slug:             row.Slug,
-			ShortDescription: nullString(row.ShortDescription),
+			ShortDescription: httpx.NullString(row.ShortDescription),
 			PriceMinor:       row.PriceMinor,
 			Currency:         row.Currency,
 			Type:             Taxon{Name: row.TypeName, Slug: row.TypeSlug},
 			StockAvailable:   row.StockAvailable,
-			PublishedAt:      nullTime(row.PublishedAt),
+			PublishedAt:      httpx.NullTime(row.PublishedAt),
 		}
 		if row.PrimaryImageKey.Valid {
-			item.PrimaryImage = &Image{URL: mediaURL(row.PrimaryImageKey.String), StorageKey: row.PrimaryImageKey.String, AltText: nullString(row.PrimaryImageAlt)}
+			item.PrimaryImage = &Image{URL: storage.MediaURL(row.PrimaryImageKey.String), StorageKey: row.PrimaryImageKey.String, AltText: httpx.NullString(row.PrimaryImageAlt)}
 		}
 		out.Items = append(out.Items, item)
 	}
-	writeJSON(w, http.StatusOK, out)
+	httpx.WriteJSON(w, http.StatusOK, out)
 }
 
-func (s *Server) handleGetProduct(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) handleGetProduct(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	row, err := s.q.GetPublishedProductBySlug(ctx, r.PathValue("slug"))
+	row, err := h.q.GetPublishedProductBySlug(ctx, r.PathValue("slug"))
 	if errors.Is(err, sql.ErrNoRows) {
-		notFound(w)
+		httpx.NotFound(w)
 		return
 	}
 	if err != nil {
-		serverError(w, "get product", err)
+		httpx.ServerError(w, "get product", err)
 		return
 	}
 
-	media, err := s.q.ListProductMedia(ctx, row.ID)
+	media, err := h.q.ListProductMedia(ctx, row.ID)
 	if err != nil {
-		serverError(w, "list product media", err)
+		httpx.ServerError(w, "list product media", err)
 		return
 	}
-	cats, err := s.q.ListProductCategories(ctx, row.ID)
+	cats, err := h.q.ListProductCategories(ctx, row.ID)
 	if err != nil {
-		serverError(w, "list product categories", err)
+		httpx.ServerError(w, "list product categories", err)
 		return
 	}
-	tags, err := s.q.ListProductTags(ctx, row.ID)
+	tags, err := h.q.ListProductTags(ctx, row.ID)
 	if err != nil {
-		serverError(w, "list product tags", err)
+		httpx.ServerError(w, "list product tags", err)
 		return
 	}
 
 	out := ProductDetail{
 		ID:               row.ID,
-		SKU:              nullString(row.Sku),
+		SKU:              httpx.NullString(row.Sku),
 		Name:             row.Name,
 		Slug:             row.Slug,
-		ShortDescription: nullString(row.ShortDescription),
-		Description:      nullString(row.Description),
+		ShortDescription: httpx.NullString(row.ShortDescription),
+		Description:      httpx.NullString(row.Description),
 		PriceMinor:       row.PriceMinor,
 		Currency:         row.Currency,
 		Type:             Taxon{Name: row.TypeName, Slug: row.TypeSlug},
 		StockAvailable:   row.StockAvailable,
-		PublishedAt:      nullTime(row.PublishedAt),
+		PublishedAt:      httpx.NullTime(row.PublishedAt),
 		Media:            make([]MediaItem, 0, len(media)),
 		Categories:       make([]Taxon, 0, len(cats)),
 		Tags:             make([]Taxon, 0, len(tags)),
 	}
 	for _, m := range media {
 		out.Media = append(out.Media, MediaItem{
-			ID: m.ID, URL: mediaURL(m.StorageKey), StorageKey: m.StorageKey, MimeType: m.MimeType,
-			Width: nullInt32(m.Width), Height: nullInt32(m.Height),
-			AltText: nullString(m.AltText), IsPrimary: m.IsPrimary,
+			ID: m.ID, URL: storage.MediaURL(m.StorageKey), StorageKey: m.StorageKey, MimeType: m.MimeType,
+			Width: httpx.NullInt32(m.Width), Height: httpx.NullInt32(m.Height),
+			AltText: httpx.NullString(m.AltText), IsPrimary: m.IsPrimary,
 		})
 	}
 	for _, c := range cats {
@@ -188,26 +189,5 @@ func (s *Server) handleGetProduct(w http.ResponseWriter, r *http.Request) {
 	for _, t := range tags {
 		out.Tags = append(out.Tags, Taxon{Name: t.Name, Slug: t.Slug})
 	}
-	writeJSON(w, http.StatusOK, out)
-}
-
-func nullString(v sql.NullString) *string {
-	if !v.Valid {
-		return nil
-	}
-	return &v.String
-}
-
-func nullInt32(v sql.NullInt32) *int32 {
-	if !v.Valid {
-		return nil
-	}
-	return &v.Int32
-}
-
-func nullTime(v sql.NullTime) *time.Time {
-	if !v.Valid {
-		return nil
-	}
-	return &v.Time
+	httpx.WriteJSON(w, http.StatusOK, out)
 }

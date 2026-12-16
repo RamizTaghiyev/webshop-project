@@ -1,4 +1,4 @@
-package api
+package admin
 
 // Uploads: preview images (product_media, served publicly under /api/media/) and
 // product files (product_files, the paid downloads; never served publicly).
@@ -19,7 +19,6 @@ import (
 	"io"
 	"mime"
 	"net/http"
-	"path"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -28,14 +27,11 @@ import (
 
 	"github.com/RamizTaghiyev/webshop-project/backend/internal/auth"
 	"github.com/RamizTaghiyev/webshop-project/backend/internal/db"
+	"github.com/RamizTaghiyev/webshop-project/backend/internal/httpx"
 	"github.com/RamizTaghiyev/webshop-project/backend/internal/storage"
 )
 
 const (
-	accessAdminOnly        = "ADMIN_ONLY"
-	accessPublic           = "PUBLIC"
-	accessPurchaseRequired = "PURCHASE_REQUIRED"
-
 	maxTextField   = 4 << 10 // a form text field
 	uploadDeadline = 30 * time.Minute
 )
@@ -48,14 +44,9 @@ var imageTypes = map[string]string{
 	"image/webp": ".webp",
 }
 
-var mediaExtType = map[string]string{".png": "image/png", ".jpg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp"}
-
-// mediaKeyRe matches the keys this server creates for previews: media/<product>/<id>.<ext>.
-var mediaKeyRe = regexp.MustCompile(`^media/[0-9a-f-]{36}/[0-9a-f-]{36}\.(png|jpg|gif|webp)$`)
-
 var fileExtRe = regexp.MustCompile(`^[a-z0-9]{1,20}$`)
 
-type AdminMedia struct {
+type Media struct {
 	ID               string    `json:"id"`
 	URL              *string   `json:"url"`
 	StorageKey       string    `json:"storage_key"`
@@ -70,25 +61,15 @@ type AdminMedia struct {
 	CreatedAt        time.Time `json:"created_at"`
 }
 
-func adminMedia(m db.ProductMedium) AdminMedia {
-	return AdminMedia{
-		ID: m.ID, URL: mediaURL(m.StorageKey), StorageKey: m.StorageKey, OriginalFilename: m.OriginalFilename,
-		MimeType: m.MimeType, FileSize: m.FileSize, Width: nullInt32(m.Width), Height: nullInt32(m.Height),
-		AltText: nullString(m.AltText), IsPrimary: m.IsPrimary, SortOrder: m.SortOrder, CreatedAt: m.CreatedAt,
+func mediaView(m db.ProductMedium) Media {
+	return Media{
+		ID: m.ID, URL: storage.MediaURL(m.StorageKey), StorageKey: m.StorageKey, OriginalFilename: m.OriginalFilename,
+		MimeType: m.MimeType, FileSize: m.FileSize, Width: httpx.NullInt32(m.Width), Height: httpx.NullInt32(m.Height),
+		AltText: httpx.NullString(m.AltText), IsPrimary: m.IsPrimary, SortOrder: m.SortOrder, CreatedAt: m.CreatedAt,
 	}
 }
 
-// mediaURL is the public URL of an uploaded preview; nil for keys without a file
-// behind them (e.g. the dev seed's "seed/media/..." placeholders).
-func mediaURL(key string) *string {
-	if !mediaKeyRe.MatchString(key) {
-		return nil
-	}
-	u := "/api/" + key
-	return &u
-}
-
-type AdminFile struct {
+type File struct {
 	ID               string    `json:"id"`
 	OriginalFilename string    `json:"original_filename"`
 	StorageKey       string    `json:"storage_key"`
@@ -101,10 +82,10 @@ type AdminFile struct {
 	CreatedAt        time.Time `json:"created_at"`
 }
 
-func adminFile(f db.ProductFile) AdminFile {
-	return AdminFile{
+func fileView(f db.ProductFile) File {
+	return File{
 		ID: f.ID, OriginalFilename: f.OriginalFilename, StorageKey: f.StorageKey, FileExtension: f.FileExtension,
-		MimeType: f.MimeType, FileSize: f.FileSize, ChecksumSHA256: nullString(f.ChecksumSha256),
+		MimeType: f.MimeType, FileSize: f.FileSize, ChecksumSHA256: httpx.NullString(f.ChecksumSha256),
 		AccessLevel: f.AccessLevel, UploadStatus: f.UploadStatus, CreatedAt: f.CreatedAt,
 	}
 }
@@ -114,23 +95,14 @@ type upload struct {
 	key      string
 	filename string
 	ext      string // without the dot
-	head     []byte
 	saved    storage.Saved
 	fields   map[string]string
 }
 
-// httpError carries a status code out of receiveUpload.
-type httpError struct {
-	status int
-	msg    string
-}
-
-func (e httpError) Error() string { return e.msg }
-
 // receiveUpload streams a multipart body: text fields go to fields, the "file"
 // part to storage under the key keyFor picks (it sees the filename and the first
 // 512 bytes). The caller must remove up.key if it fails later.
-func (s *Server) receiveUpload(w http.ResponseWriter, r *http.Request, maxBytes int64,
+func (h *Handler) receiveUpload(w http.ResponseWriter, r *http.Request, maxBytes int64,
 	keyFor func(filename string, head []byte) (key, ext string, err error)) (*upload, error) {
 
 	// Large uploads outlive the server's 15s read/write timeouts.
@@ -141,12 +113,12 @@ func (s *Server) receiveUpload(w http.ResponseWriter, r *http.Request, maxBytes 
 	r.Body = http.MaxBytesReader(w, r.Body, maxBytes+1<<20)
 	mr, err := r.MultipartReader()
 	if err != nil {
-		return nil, httpError{http.StatusUnsupportedMediaType, "send multipart/form-data with a \"file\" part"}
+		return nil, httpx.NewError(http.StatusUnsupportedMediaType, "send multipart/form-data with a \"file\" part")
 	}
 	up := &upload{fields: map[string]string{}}
 	fail := func(e error) (*upload, error) {
 		if up.key != "" {
-			s.removeStored(up.key)
+			h.removeStored(up.key)
 		}
 		return nil, e
 	}
@@ -165,13 +137,13 @@ func (s *Server) receiveUpload(w http.ResponseWriter, r *http.Request, maxBytes 
 				return fail(uploadReadError(err))
 			}
 			if len(b) > maxTextField {
-				return fail(httpError{http.StatusBadRequest, "form field " + name + " is too long"})
+				return fail(httpx.NewError(http.StatusBadRequest, "form field "+name+" is too long"))
 			}
 			up.fields[name] = string(b)
 			continue
 		}
 		if up.key != "" {
-			return fail(httpError{http.StatusBadRequest, "send exactly one \"file\" part"})
+			return fail(httpx.NewError(http.StatusBadRequest, "send exactly one \"file\" part"))
 		}
 		up.filename = cleanFilename(part.FileName())
 		br := bufio.NewReaderSize(part, 4096)
@@ -180,19 +152,19 @@ func (s *Server) receiveUpload(w http.ResponseWriter, r *http.Request, maxBytes 
 		if err != nil {
 			return fail(err)
 		}
-		saved, err := s.store.Save(key, br, maxBytes)
+		saved, err := h.store.Save(key, br, maxBytes)
 		switch {
 		case errors.Is(err, storage.ErrTooLarge):
-			return fail(httpError{http.StatusRequestEntityTooLarge, fmt.Sprintf("file is larger than %d MB", maxBytes>>20)})
+			return fail(httpx.NewError(http.StatusRequestEntityTooLarge, fmt.Sprintf("file is larger than %d MB", maxBytes>>20)))
 		case errors.Is(err, storage.ErrEmpty):
-			return fail(httpError{http.StatusBadRequest, "file is empty"})
+			return fail(httpx.NewError(http.StatusBadRequest, "file is empty"))
 		case err != nil:
 			return fail(uploadReadError(err))
 		}
-		up.key, up.ext, up.saved, up.head = key, ext, saved, saved.Head
+		up.key, up.ext, up.saved = key, ext, saved
 	}
 	if up.key == "" {
-		return nil, httpError{http.StatusBadRequest, "missing the \"file\" part"}
+		return nil, httpx.NewError(http.StatusBadRequest, "missing the \"file\" part")
 	}
 	return up, nil
 }
@@ -200,9 +172,9 @@ func (s *Server) receiveUpload(w http.ResponseWriter, r *http.Request, maxBytes 
 func uploadReadError(err error) error {
 	var tooBig *http.MaxBytesError
 	if errors.As(err, &tooBig) {
-		return httpError{http.StatusRequestEntityTooLarge, "upload too large"}
+		return httpx.NewError(http.StatusRequestEntityTooLarge, "upload too large")
 	}
-	return httpError{http.StatusBadRequest, "could not read the upload: " + err.Error()}
+	return httpx.NewError(http.StatusBadRequest, "could not read the upload: "+err.Error())
 }
 
 // cleanFilename keeps the base name only, at most 255 characters.
@@ -217,66 +189,59 @@ func cleanFilename(name string) string {
 	return name
 }
 
-func writeUploadError(w http.ResponseWriter, what string, err error) {
-	var he httpError
-	if errors.As(err, &he) {
-		writeError(w, he.status, he.msg)
-		return
-	}
-	writeDBError(w, what, err)
-}
-
 // ---------- media ----------
 
 // POST /api/admin/products/{id}/media: multipart "file" (PNG, JPEG, GIF or WebP),
 // optional "alt_text", "is_primary" (true/false), "sort_order". The first image
 // of a product becomes primary automatically.
-func (s *Server) handleUploadMedia(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) handleUploadMedia(w http.ResponseWriter, r *http.Request) {
 	productID := r.PathValue("id")
-	if _, err := s.q.AdminGetProduct(r.Context(), productID); err != nil {
-		writeDBError(w, "upload media", err)
+	if _, err := h.q.AdminGetProduct(r.Context(), productID); err != nil {
+		httpx.WriteErr(w, "upload media", err)
 		return
 	}
 	mediaID := auth.NewID()
-	up, err := s.receiveUpload(w, r, s.limit.MaxImageBytes, func(_ string, head []byte) (string, string, error) {
-		ext, ok := imageTypes[http.DetectContentType(head)]
+	var mimeType string
+	up, err := h.receiveUpload(w, r, h.limit.MaxImageBytes, func(_ string, head []byte) (string, string, error) {
+		mimeType = http.DetectContentType(head)
+		ext, ok := imageTypes[mimeType]
 		if !ok {
-			return "", "", httpError{http.StatusUnsupportedMediaType, "image must be PNG, JPEG, GIF or WebP"}
+			return "", "", httpx.NewError(http.StatusUnsupportedMediaType, "image must be PNG, JPEG, GIF or WebP")
 		}
 		return "media/" + productID + "/" + mediaID + ext, strings.TrimPrefix(ext, "."), nil
 	})
 	if err != nil {
-		writeUploadError(w, "upload media", err)
+		httpx.WriteErr(w, "upload media", err)
 		return
 	}
 
 	m := db.CreateMediaParams{
 		ID: mediaID, ProductID: productID, OriginalFilename: up.filename, StorageKey: up.key,
-		MimeType: mediaExtType["."+up.ext], FileSize: uint64(up.saved.Size),
+		MimeType: mimeType, FileSize: uint64(up.saved.Size),
 	}
 	err = func() error {
 		if alt := strings.TrimSpace(up.fields["alt_text"]); alt != "" {
 			if len([]rune(alt)) > 255 {
-				return invalid("alt_text must be at most 255 characters")
+				return httpx.Invalid("alt_text must be at most 255 characters")
 			}
 			m.AltText.String, m.AltText.Valid = alt, true
 		}
 		if v := up.fields["sort_order"]; v != "" {
 			n, err := strconv.ParseInt(v, 10, 32)
 			if err != nil || n < 0 {
-				return invalid("sort_order must be 0 or more")
+				return httpx.Invalid("sort_order must be 0 or more")
 			}
 			m.SortOrder = int32(n)
 		}
 		wantPrimary, _ := strconv.ParseBool(up.fields["is_primary"])
-		if f, err := s.store.Open(up.key); err == nil {
+		if f, err := h.store.Open(up.key); err == nil {
 			if cfg, _, err := image.DecodeConfig(f); err == nil && cfg.Width > 0 && cfg.Height > 0 {
 				m.Width.Int32, m.Width.Valid = int32(cfg.Width), true
 				m.Height.Int32, m.Height.Valid = int32(cfg.Height), true
 			}
 			f.Close()
 		}
-		return s.inTx(r.Context(), func(q *db.Queries) error {
+		return h.inTx(r.Context(), func(q *db.Queries) error {
 			ctx := r.Context()
 			if _, err := q.GetProductForUpdate(ctx, productID); err != nil {
 				return err
@@ -294,16 +259,16 @@ func (s *Server) handleUploadMedia(w http.ResponseWriter, r *http.Request) {
 			if err := q.CreateMedia(ctx, m); err != nil {
 				return err
 			}
-			return s.auditTx(r, q, "media.create", "product", productID,
+			return auditTx(r, q, "media.create", "product", productID,
 				map[string]any{"media_id": mediaID, "filename": up.filename, "size": up.saved.Size})
 		})
 	}()
 	if err != nil {
-		s.removeStored(up.key)
-		writeDBError(w, "upload media", err)
+		h.removeStored(up.key)
+		httpx.WriteErr(w, "upload media", err)
 		return
 	}
-	s.writeMedia(w, r, http.StatusCreated, mediaID)
+	h.writeMedia(w, r, http.StatusCreated, mediaID)
 }
 
 type mediaInput struct {
@@ -314,17 +279,17 @@ type mediaInput struct {
 
 // PATCH /api/admin/media/{id}: alt_text, sort_order, or is_primary: true to make
 // it the product's main image.
-func (s *Server) handleUpdateMedia(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) handleUpdateMedia(w http.ResponseWriter, r *http.Request) {
 	var in mediaInput
-	if !decodeJSON(w, r, &in) {
+	if !httpx.DecodeJSON(w, r, &in) {
 		return
 	}
 	if in.IsPrimary.Set && !in.IsPrimary.V {
-		badRequest(w, "to change the primary image, set is_primary: true on the new one")
+		httpx.BadRequest(w, "to change the primary image, set is_primary: true on the new one")
 		return
 	}
 	id := r.PathValue("id")
-	err := s.inTx(r.Context(), func(q *db.Queries) error {
+	err := h.inTx(r.Context(), func(q *db.Queries) error {
 		ctx := r.Context()
 		m, err := q.GetMedia(ctx, id)
 		if err != nil {
@@ -338,7 +303,7 @@ func (s *Server) handleUpdateMedia(w http.ResponseWriter, r *http.Request) {
 		}
 		if in.SortOrder.Set && !in.SortOrder.Null {
 			if in.SortOrder.V < 0 {
-				return invalid("sort_order must be 0 or more")
+				return httpx.Invalid("sort_order must be 0 or more")
 			}
 			m.SortOrder = in.SortOrder.V
 		}
@@ -351,21 +316,21 @@ func (s *Server) handleUpdateMedia(w http.ResponseWriter, r *http.Request) {
 		if err := q.UpdateMedia(ctx, db.UpdateMediaParams{AltText: m.AltText, IsPrimary: m.IsPrimary, SortOrder: m.SortOrder, ID: id}); err != nil {
 			return err
 		}
-		return s.auditTx(r, q, "media.update", "product", m.ProductID, map[string]any{"media_id": id,
+		return auditTx(r, q, "media.update", "product", m.ProductID, map[string]any{"media_id": id,
 			"fields": setFields(map[string]bool{"alt_text": in.AltText.Set, "is_primary": in.IsPrimary.Set, "sort_order": in.SortOrder.Set})})
 	})
 	if err != nil {
-		writeDBError(w, "update media", err)
+		httpx.WriteErr(w, "update media", err)
 		return
 	}
-	s.writeMedia(w, r, http.StatusOK, id)
+	h.writeMedia(w, r, http.StatusOK, id)
 }
 
 // DELETE /api/admin/media/{id}. If it was the primary image, the next one takes over.
-func (s *Server) handleDeleteMedia(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) handleDeleteMedia(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var key string
-	err := s.inTx(r.Context(), func(q *db.Queries) error {
+	err := h.inTx(r.Context(), func(q *db.Queries) error {
 		ctx := r.Context()
 		m, err := q.GetMedia(ctx, id)
 		if err != nil {
@@ -383,62 +348,37 @@ func (s *Server) handleDeleteMedia(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		key = m.StorageKey
-		return s.auditTx(r, q, "media.delete", "product", m.ProductID, map[string]any{"media_id": id, "filename": m.OriginalFilename})
+		return auditTx(r, q, "media.delete", "product", m.ProductID, map[string]any{"media_id": id, "filename": m.OriginalFilename})
 	})
 	if err != nil {
-		writeDBError(w, "delete media", err)
+		httpx.WriteErr(w, "delete media", err)
 		return
 	}
-	s.removeStored(key)
+	h.removeStored(key)
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) writeMedia(w http.ResponseWriter, r *http.Request, status int, id string) {
-	m, err := s.q.GetMedia(r.Context(), id)
+func (h *Handler) writeMedia(w http.ResponseWriter, r *http.Request, status int, id string) {
+	m, err := h.q.GetMedia(r.Context(), id)
 	if err != nil {
-		writeDBError(w, "load media", err)
+		httpx.WriteErr(w, "load media", err)
 		return
 	}
-	writeJSON(w, status, adminMedia(m))
-}
-
-// GET /api/media/{path...}: public preview images uploaded through the admin API.
-func (s *Server) handleServeMedia(w http.ResponseWriter, r *http.Request) {
-	key := "media/" + r.PathValue("path")
-	if !mediaKeyRe.MatchString(key) {
-		notFound(w)
-		return
-	}
-	f, err := s.store.Open(key)
-	if err != nil {
-		notFound(w)
-		return
-	}
-	defer f.Close()
-	st, err := f.Stat()
-	if err != nil {
-		serverError(w, "stat media", err)
-		return
-	}
-	w.Header().Set("Content-Type", mediaExtType[path.Ext(key)])
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	// Keys are never reused (a new upload gets a new id), so caching is safe.
-	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-	http.ServeContent(w, r, "", st.ModTime(), f)
+	httpx.WriteJSON(w, status, mediaView(m))
 }
 
 // ---------- product files ----------
 
 // POST /api/admin/products/{id}/files: multipart "file" plus optional
 // "access_level" (PURCHASE_REQUIRED by default, PUBLIC or ADMIN_ONLY).
-func (s *Server) handleUploadFile(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) handleUploadFile(w http.ResponseWriter, r *http.Request) {
 	productID := r.PathValue("id")
-	if _, err := s.q.AdminGetProduct(r.Context(), productID); err != nil {
-		writeDBError(w, "upload file", err)
+	if _, err := h.q.AdminGetProduct(r.Context(), productID); err != nil {
+		httpx.WriteErr(w, "upload file", err)
 		return
 	}
 	fileID := auth.NewID()
-	up, err := s.receiveUpload(w, r, s.limit.MaxFileBytes, func(filename string, _ []byte) (string, string, error) {
+	up, err := h.receiveUpload(w, r, h.limit.MaxFileBytes, func(filename string, _ []byte) (string, string, error) {
 		ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(filename)), ".")
 		if !fileExtRe.MatchString(ext) {
 			ext = "bin"
@@ -446,44 +386,44 @@ func (s *Server) handleUploadFile(w http.ResponseWriter, r *http.Request) {
 		return "files/" + productID + "/" + fileID + "." + ext, ext, nil
 	})
 	if err != nil {
-		writeUploadError(w, "upload file", err)
+		httpx.WriteErr(w, "upload file", err)
 		return
 	}
 
 	access := strings.ToUpper(strings.TrimSpace(up.fields["access_level"]))
 	if access == "" {
-		access = accessPurchaseRequired
+		access = db.AccessPurchaseRequired
 	}
 	err = func() error {
 		if !validAccess(access) {
-			return invalid("access_level must be PURCHASE_REQUIRED, PUBLIC or ADMIN_ONLY")
+			return httpx.Invalid("access_level must be PURCHASE_REQUIRED, PUBLIC or ADMIN_ONLY")
 		}
-		return s.inTx(r.Context(), func(q *db.Queries) error {
+		return h.inTx(r.Context(), func(q *db.Queries) error {
 			ctx := r.Context()
 			if _, err := q.GetProductForUpdate(ctx, productID); err != nil {
 				return err
 			}
 			if err := q.CreateProductFile(ctx, db.CreateProductFileParams{
 				ID: fileID, ProductID: productID, OriginalFilename: up.filename, StorageKey: up.key,
-				FileExtension: up.ext, MimeType: fileMimeType(up.ext, up.head), FileSize: uint64(up.saved.Size),
+				FileExtension: up.ext, MimeType: fileMimeType(up.ext, up.saved.Head), FileSize: uint64(up.saved.Size),
 				ChecksumSha256: sql.NullString{String: up.saved.SHA256, Valid: true}, AccessLevel: access,
 			}); err != nil {
 				return err
 			}
-			return s.auditTx(r, q, "file.create", "product", productID, map[string]any{
+			return auditTx(r, q, "file.create", "product", productID, map[string]any{
 				"file_id": fileID, "filename": up.filename, "size": up.saved.Size, "sha256": up.saved.SHA256, "access_level": access})
 		})
 	}()
 	if err != nil {
-		s.removeStored(up.key)
-		writeDBError(w, "upload file", err)
+		h.removeStored(up.key)
+		httpx.WriteErr(w, "upload file", err)
 		return
 	}
-	s.writeFile(w, r, http.StatusCreated, fileID)
+	h.writeFile(w, r, http.StatusCreated, fileID)
 }
 
 func validAccess(a string) bool {
-	return a == accessPurchaseRequired || a == accessPublic || a == accessAdminOnly
+	return a == db.AccessPurchaseRequired || a == db.AccessPublic || a == db.AccessAdminOnly
 }
 
 // fileMimeType prefers the extension's type, then content sniffing.
@@ -506,53 +446,53 @@ type fileInput struct {
 }
 
 // PATCH /api/admin/files/{id} {"access_level": ...}
-func (s *Server) handleUpdateFile(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) handleUpdateFile(w http.ResponseWriter, r *http.Request) {
 	var in fileInput
-	if !decodeJSON(w, r, &in) {
+	if !httpx.DecodeJSON(w, r, &in) {
 		return
 	}
 	in.AccessLevel = strings.ToUpper(in.AccessLevel)
 	if !validAccess(in.AccessLevel) {
-		badRequest(w, "access_level must be PURCHASE_REQUIRED, PUBLIC or ADMIN_ONLY")
+		httpx.BadRequest(w, "access_level must be PURCHASE_REQUIRED, PUBLIC or ADMIN_ONLY")
 		return
 	}
 	id := r.PathValue("id")
-	err := s.inTx(r.Context(), func(q *db.Queries) error {
+	err := h.inTx(r.Context(), func(q *db.Queries) error {
 		ctx := r.Context()
 		f, err := q.GetProductFile(ctx, id)
 		if err != nil {
 			return err
 		}
-		if f.AccessLevel == accessPurchaseRequired && in.AccessLevel != accessPurchaseRequired {
-			if err := s.keepOneDownload(r, q, f.ProductID); err != nil {
+		if f.AccessLevel == db.AccessPurchaseRequired && in.AccessLevel != db.AccessPurchaseRequired {
+			if err := h.keepOneDownload(r, q, f.ProductID); err != nil {
 				return err
 			}
 		}
 		if err := q.UpdateProductFileAccess(ctx, db.UpdateProductFileAccessParams{AccessLevel: in.AccessLevel, ID: id}); err != nil {
 			return err
 		}
-		return s.auditTx(r, q, "file.update", "product", f.ProductID,
+		return auditTx(r, q, "file.update", "product", f.ProductID,
 			map[string]any{"file_id": id, "from": f.AccessLevel, "to": in.AccessLevel})
 	})
 	if err != nil {
-		writeDBError(w, "update file", err)
+		httpx.WriteErr(w, "update file", err)
 		return
 	}
-	s.writeFile(w, r, http.StatusOK, id)
+	h.writeFile(w, r, http.StatusOK, id)
 }
 
 // DELETE /api/admin/files/{id}
-func (s *Server) handleDeleteFile(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) handleDeleteFile(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var key string
-	err := s.inTx(r.Context(), func(q *db.Queries) error {
+	err := h.inTx(r.Context(), func(q *db.Queries) error {
 		ctx := r.Context()
 		f, err := q.GetProductFile(ctx, id)
 		if err != nil {
 			return err
 		}
-		if f.AccessLevel == accessPurchaseRequired && f.UploadStatus == "READY" {
-			if err := s.keepOneDownload(r, q, f.ProductID); err != nil {
+		if f.AccessLevel == db.AccessPurchaseRequired && f.UploadStatus == db.FileReady {
+			if err := h.keepOneDownload(r, q, f.ProductID); err != nil {
 				return err
 			}
 		}
@@ -560,24 +500,24 @@ func (s *Server) handleDeleteFile(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		key = f.StorageKey
-		return s.auditTx(r, q, "file.delete", "product", f.ProductID, map[string]any{"file_id": id, "filename": f.OriginalFilename})
+		return auditTx(r, q, "file.delete", "product", f.ProductID, map[string]any{"file_id": id, "filename": f.OriginalFilename})
 	})
 	if err != nil {
-		writeDBError(w, "delete file", err)
+		httpx.WriteErr(w, "delete file", err)
 		return
 	}
-	s.removeStored(key)
+	h.removeStored(key)
 	w.WriteHeader(http.StatusNoContent)
 }
 
 // keepOneDownload refuses to take away the last purchasable file of a published
 // product (locks the product row first).
-func (s *Server) keepOneDownload(r *http.Request, q *db.Queries, productID string) error {
+func (h *Handler) keepOneDownload(r *http.Request, q *db.Queries, productID string) error {
 	p, err := q.GetProductForUpdate(r.Context(), productID)
 	if err != nil {
 		return err
 	}
-	if p.Status != statusPublished {
+	if p.Status != db.ProductPublished {
 		return nil
 	}
 	n, err := q.CountReadyPurchaseFiles(r.Context(), productID)
@@ -585,27 +525,27 @@ func (s *Server) keepOneDownload(r *http.Request, q *db.Queries, productID strin
 		return err
 	}
 	if n <= 1 {
-		return conflictError{"this is the last downloadable file of a published product; unpublish it first or upload another"}
+		return httpx.Conflict("this is the last downloadable file of a published product; unpublish it first or upload another")
 	}
 	return nil
 }
 
 // GET /api/admin/files/{id}/download: admins can fetch any product file.
-func (s *Server) handleDownloadFile(w http.ResponseWriter, r *http.Request) {
-	pf, err := s.q.GetProductFile(r.Context(), r.PathValue("id"))
+func (h *Handler) handleDownloadFile(w http.ResponseWriter, r *http.Request) {
+	pf, err := h.q.GetProductFile(r.Context(), r.PathValue("id"))
 	if err != nil {
-		writeDBError(w, "download file", err)
+		httpx.WriteErr(w, "download file", err)
 		return
 	}
-	f, err := s.store.Open(pf.StorageKey)
+	f, err := h.store.Open(pf.StorageKey)
 	if err != nil {
-		serverError(w, "open product file", err)
+		httpx.ServerError(w, "open product file", err)
 		return
 	}
 	defer f.Close()
 	st, err := f.Stat()
 	if err != nil {
-		serverError(w, "stat product file", err)
+		httpx.ServerError(w, "stat product file", err)
 		return
 	}
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(uploadDeadline))
@@ -615,11 +555,11 @@ func (s *Server) handleDownloadFile(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, "", st.ModTime(), f)
 }
 
-func (s *Server) writeFile(w http.ResponseWriter, r *http.Request, status int, id string) {
-	f, err := s.q.GetProductFile(r.Context(), id)
+func (h *Handler) writeFile(w http.ResponseWriter, r *http.Request, status int, id string) {
+	f, err := h.q.GetProductFile(r.Context(), id)
 	if err != nil {
-		writeDBError(w, "load file", err)
+		httpx.WriteErr(w, "load file", err)
 		return
 	}
-	writeJSON(w, status, adminFile(f))
+	httpx.WriteJSON(w, status, fileView(f))
 }

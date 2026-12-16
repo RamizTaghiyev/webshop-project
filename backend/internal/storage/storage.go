@@ -120,3 +120,20 @@ func (l *Local) Remove(key string) error {
 	}
 	return nil
 }
+
+// mediaKeyRe matches the keys the API creates for preview images:
+// media/<product id>/<media id>.<ext>.
+var mediaKeyRe = regexp.MustCompile(`^media/[0-9a-f-]{36}/[0-9a-f-]{36}\.(png|jpg|gif|webp)$`)
+
+// IsMediaKey reports whether key names a public preview image.
+func IsMediaKey(key string) bool { return mediaKeyRe.MatchString(key) }
+
+// MediaURL is the public URL of a preview image (served by GET /api/media/...);
+// nil for keys without a file behind them (e.g. the dev seed's "seed/media/..." placeholders).
+func MediaURL(key string) *string {
+	if !IsMediaKey(key) {
+		return nil
+	}
+	u := "/api/" + key
+	return &u
+}

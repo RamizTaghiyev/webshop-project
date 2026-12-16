@@ -28,8 +28,14 @@ backend/
   internal/auth/        bcrypt passwords, session tokens, validation
   internal/storage/     uploaded files on local disk (STORAGE_DIR)
   internal/payments/    Stripe Checkout + webhook verification (and a fake for tests)
-  internal/api/         HTTP handlers + tests
-  internal/db/          sqlc-generated code (do not edit; regenerate)
+  internal/api/         route wiring (server.go) + one package per area:
+    catalog/            public storefront: products, taxonomy, preview images
+    admin/              admin login/sessions, admin accounts, catalog management, uploads
+    checkout/           guest checkout, Stripe webhook, stock-hold sweeper
+  internal/httpx/       shared HTTP helpers: JSON in/out, error mapping, paging, request log
+  internal/db/          sqlc-generated code (do not edit; regenerate) + hand-written
+                        tx.go, audit.go, errors.go, status.go
+  tests/integration/    MySQL integration tests (black-box, through the HTTP handler)
   db/migrations/        golang-migrate schema files
   db/queries/           SQL that sqlc turns into Go
   db/seed/dev.sql       demo data for local development (not a migration)
@@ -180,7 +186,7 @@ docker compose exec -T db sh -c 'mysql -u"$MYSQL_USER" -p"$MYSQL_PASSWORD" "$MYS
 ## Tests
 ```sh
 cd backend
-go vet ./... && go test ./...          # unit tests; MySQL tests are skipped
+go vet ./... && go test ./...          # unit tests; MySQL tests (tests/integration) are skipped
 ```
 The integration tests need a MySQL user that can create databases. Each run creates a throwaway `webshop_test_*`
 database, applies the migrations and the dev seed, and drops it afterwards, so your data is not touched:

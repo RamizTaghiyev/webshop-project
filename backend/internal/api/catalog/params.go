@@ -1,18 +1,13 @@
-package api
+package catalog
 
 import (
 	"errors"
 	"fmt"
 	"net/url"
-	"strconv"
 	"strings"
 	"unicode"
-)
 
-const (
-	defaultLimit = 20
-	maxLimit     = 50
-	maxQueryLen  = 200
+	"github.com/RamizTaghiyev/webshop-project/backend/internal/httpx"
 )
 
 var validSorts = map[string]bool{"newest": true, "price_asc": true, "price_desc": true}
@@ -37,11 +32,9 @@ func parseListParams(v url.Values) (listParams, error) {
 		Category: strings.TrimSpace(v.Get("category")),
 		Tag:      strings.TrimSpace(v.Get("tag")),
 		Sort:     v.Get("sort"),
-		Page:     1,
-		Limit:    defaultLimit,
 	}
-	if len(p.Q) > maxQueryLen {
-		return p, fmt.Errorf("q must be at most %d characters", maxQueryLen)
+	if len(p.Q) > httpx.MaxQueryLen {
+		return p, fmt.Errorf("q must be at most %d characters", httpx.MaxQueryLen)
 	}
 	if p.Sort == "" {
 		p.Sort = "newest"
@@ -49,31 +42,12 @@ func parseListParams(v url.Values) (listParams, error) {
 	if !validSorts[p.Sort] {
 		return p, errors.New("sort must be one of newest, price_asc, price_desc")
 	}
-	var err error
-	if p.Page, err = positiveInt(v, "page", 1); err != nil {
+	page, err := httpx.ParsePage(v)
+	if err != nil {
 		return p, err
 	}
-	if p.Limit, err = positiveInt(v, "limit", defaultLimit); err != nil {
-		return p, err
-	}
-	p.Limit = min(p.Limit, maxLimit)
-	// Keep the offset well inside int32 (the type sqlc generates for OFFSET).
-	if p.Page > 100_000 {
-		return p, errors.New("page is too large")
-	}
+	p.Page, p.Limit = page.Page, page.Limit
 	return p, nil
-}
-
-func positiveInt(v url.Values, key string, fallback int) (int, error) {
-	s := v.Get(key)
-	if s == "" {
-		return fallback, nil
-	}
-	n, err := strconv.Atoi(s)
-	if err != nil || n < 1 {
-		return 0, fmt.Errorf("%s must be a positive integer", key)
-	}
-	return n, nil
 }
 
 // InnoDB full-text defaults: words shorter than innodb_ft_min_token_size (3) and the

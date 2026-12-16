@@ -1,4 +1,4 @@
-package api
+package checkout
 
 // Guest checkout: POST /api/checkout holds one copy of each product, creates a
 // PENDING order and returns the Stripe Checkout URL to send the buyer to.
@@ -6,24 +6,23 @@ package api
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"log"
 	"net/http"
-	"net/mail"
-	"strings"
 	"time"
 
 	"github.com/RamizTaghiyev/webshop-project/backend/internal/auth"
 	"github.com/RamizTaghiyev/webshop-project/backend/internal/db"
+	"github.com/RamizTaghiyev/webshop-project/backend/internal/httpx"
 	"github.com/RamizTaghiyev/webshop-project/backend/internal/payments"
 )
 
 const (
-	// checkoutHold is how long stock stays reserved; the Stripe session expires at the same time.
+	// HoldDuration is how long stock stays reserved; the Stripe session expires at the same time.
 	// Stripe accepts 30 minutes to 24 hours.
-	checkoutHold     = 30 * time.Minute
-	maxCheckoutItems = 20
+	HoldDuration = 30 * time.Minute
+	// MaxItems caps the products in one order.
+	MaxItems = 20
 	// stripeTimeout keeps the Stripe call inside the server's 15 s write timeout.
 	stripeTimeout = 10 * time.Second
 )
@@ -33,51 +32,43 @@ type checkoutRequest struct {
 	ProductIDs []string `json:"product_ids"`
 }
 
-type CheckoutResponse struct {
+type Response struct {
 	OrderID     string    `json:"order_id"`
 	CheckoutURL string    `json:"checkout_url"`
 	ExpiresAt   time.Time `json:"expires_at"`
 }
 
-// statusError carries the HTTP status for a refusal found inside a transaction.
-type statusError struct {
-	status int
-	msg    string
-}
-
-func (e statusError) Error() string { return e.msg }
-
-func (s *Server) handleCheckout(w http.ResponseWriter, r *http.Request) {
-	if s.pay == nil {
-		writeError(w, http.StatusServiceUnavailable, "payments are not configured")
+func (h *Handler) handleCheckout(w http.ResponseWriter, r *http.Request) {
+	if h.pay == nil {
+		httpx.WriteError(w, http.StatusServiceUnavailable, "payments are not configured")
 		return
 	}
 	var req checkoutRequest
-	if !decodeJSON(w, r, &req) {
+	if !httpx.DecodeJSON(w, r, &req) {
 		return
 	}
-	email, err := validEmail(req.Email)
+	email, err := auth.ParseEmail(req.Email)
 	if err != nil {
-		badRequest(w, err.Error())
+		httpx.BadRequest(w, err.Error())
 		return
 	}
-	if len(req.ProductIDs) > maxCheckoutItems {
-		badRequest(w, fmt.Sprintf("at most %d products per order", maxCheckoutItems))
+	if len(req.ProductIDs) > MaxItems {
+		httpx.BadRequest(w, fmt.Sprintf("at most %d products per order", MaxItems))
 		return
 	}
-	ids := uniqueIDs(req.ProductIDs)
+	ids := httpx.UniqueIDs(req.ProductIDs)
 	if len(ids) == 0 {
-		badRequest(w, "product_ids must list at least one product")
+		httpx.BadRequest(w, "product_ids must list at least one product")
 		return
 	}
 
 	ctx := r.Context()
 	orderID := auth.NewID()
 	// MySQL timestamps hold whole seconds; Stripe gets the same instant.
-	expiresAt := time.Now().UTC().Add(checkoutHold).Truncate(time.Second)
+	expiresAt := time.Now().UTC().Add(HoldDuration).Truncate(time.Second)
 	sreq := payments.SessionRequest{OrderID: orderID, Email: email, ExpiresAt: expiresAt}
 
-	err = s.inTx(ctx, func(q *db.Queries) error {
+	err = h.inTx(ctx, func(q *db.Queries) error {
 		rows, err := q.LockProductsForCheckout(ctx, ids)
 		if err != nil {
 			return err
@@ -89,16 +80,16 @@ func (s *Server) handleCheckout(w http.ResponseWriter, r *http.Request) {
 		var total int64
 		for _, id := range ids { // the buyer's order, so messages name the first problem
 			p, ok := found[id]
-			if !ok || p.Status != "PUBLISHED" {
-				return statusError{http.StatusNotFound, "product not available: " + id}
+			if !ok || p.Status != db.ProductPublished {
+				return httpx.NewError(http.StatusNotFound, "product not available: "+id)
 			}
 			if sreq.Currency == "" {
 				sreq.Currency = p.Currency
 			} else if p.Currency != sreq.Currency {
-				return statusError{http.StatusBadRequest, "all products in one order must use the same currency"}
+				return httpx.NewError(http.StatusBadRequest, "all products in one order must use the same currency")
 			}
 			if p.StockAvailable < 1 {
-				return statusError{http.StatusConflict, "out of stock: " + p.Name}
+				return httpx.NewError(http.StatusConflict, "out of stock: "+p.Name)
 			}
 			total += p.PriceMinor
 			sreq.Items = append(sreq.Items, payments.Item{ProductID: p.ID, Name: p.Name, PriceMinor: p.PriceMinor})
@@ -109,7 +100,7 @@ func (s *Server) handleCheckout(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 			if n == 0 { // can't happen while the rows are locked, but never oversell
-				return statusError{http.StatusConflict, "out of stock: " + it.Name}
+				return httpx.NewError(http.StatusConflict, "out of stock: "+it.Name)
 			}
 		}
 		if err := q.CreateOrder(ctx, db.CreateOrderParams{
@@ -127,13 +118,8 @@ func (s *Server) handleCheckout(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	})
-	var se statusError
-	switch {
-	case errors.As(err, &se):
-		writeError(w, se.status, se.msg)
-		return
-	case err != nil:
-		serverError(w, "checkout", err)
+	if err != nil {
+		httpx.WriteErr(w, "checkout", err)
 		return
 	}
 
@@ -142,33 +128,20 @@ func (s *Server) handleCheckout(w http.ResponseWriter, r *http.Request) {
 	bg := context.WithoutCancel(ctx)
 	sctx, cancel := context.WithTimeout(ctx, stripeTimeout)
 	defer cancel()
-	sess, err := s.pay.CreateSession(sctx, sreq)
+	sess, err := h.pay.CreateSession(sctx, sreq)
 	if err != nil {
 		log.Printf("checkout %s: %v", orderID, err)
-		if _, rerr := s.releaseOrder(bg, orderID); rerr != nil {
+		if _, rerr := h.releaseOrder(bg, orderID); rerr != nil {
 			log.Printf("checkout %s: release after provider error: %v", orderID, rerr)
 		}
-		writeError(w, http.StatusBadGateway, "the payment provider is unavailable; please try again")
+		httpx.WriteError(w, http.StatusBadGateway, "the payment provider is unavailable; please try again")
 		return
 	}
 	// If saving the session id fails the order still works: webhooks carry the order id.
-	if err := s.q.SetOrderStripeSession(bg, db.SetOrderStripeSessionParams{
+	if err := h.q.SetOrderStripeSession(bg, db.SetOrderStripeSessionParams{
 		StripeSessionID: sql.NullString{String: sess.ID, Valid: true}, ID: orderID,
 	}); err != nil {
 		log.Printf("checkout %s: save session id %s: %v", orderID, sess.ID, err)
 	}
-	writeJSON(w, http.StatusCreated, CheckoutResponse{OrderID: orderID, CheckoutURL: sess.URL, ExpiresAt: expiresAt})
-}
-
-// validEmail accepts a bare address like "buyer@example.com" (no display name).
-func validEmail(s string) (string, error) {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return "", errors.New("email is required")
-	}
-	a, err := mail.ParseAddress(s)
-	if err != nil || a.Address != s || len(s) > 255 || !strings.Contains(s[strings.LastIndex(s, "@"):], ".") {
-		return "", errors.New("email is not a valid address")
-	}
-	return s, nil
+	httpx.WriteJSON(w, http.StatusCreated, Response{OrderID: orderID, CheckoutURL: sess.URL, ExpiresAt: expiresAt})
 }

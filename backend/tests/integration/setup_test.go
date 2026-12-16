@@ -1,4 +1,4 @@
-package api
+package integration
 
 // Integration tests against a real MySQL. They need TEST_DB_DSN: a DSN for a user
 // that may create databases, without a database name, for example the compose DB:
@@ -23,6 +23,8 @@ import (
 
 	"github.com/go-sql-driver/mysql"
 
+	"github.com/RamizTaghiyev/webshop-project/backend/internal/api"
+	"github.com/RamizTaghiyev/webshop-project/backend/internal/api/catalog"
 	"github.com/RamizTaghiyev/webshop-project/backend/internal/config"
 	"github.com/RamizTaghiyev/webshop-project/backend/internal/storage"
 )
@@ -43,7 +45,7 @@ func newTestHandler(t *testing.T, conn *sql.DB) http.Handler {
 		Auth:    config.Auth{SessionTTL: time.Hour},
 		Storage: config.Storage{MaxFileBytes: 1 << 20, MaxImageBytes: 256 << 10},
 	}
-	return NewServer(conn, cfg, store, nil).Handler()
+	return api.NewServer(conn, cfg, store, nil).Handler()
 }
 
 // newTestDB creates a throwaway database with the migrations and the dev seed applied.
@@ -117,7 +119,7 @@ func get[T any](t *testing.T, h http.Handler, path string, wantStatus int) T {
 	return v
 }
 
-func slugs(items []ProductSummary) []string {
+func slugs(items []catalog.ProductSummary) []string {
 	out := make([]string, len(items))
 	for i, p := range items {
 		out[i] = p.Slug
@@ -153,7 +155,7 @@ func TestCatalogIntegration(t *testing.T) {
 	})
 
 	t.Run("list defaults: published only, newest first", func(t *testing.T) {
-		got := get[ProductList](t, h, "/api/products", http.StatusOK)
+		got := get[catalog.ProductList](t, h, "/api/products", http.StatusOK)
 		if got.Total != 8 || len(got.Items) != 8 || got.Page != 1 || got.Limit != 20 {
 			t.Fatalf("total=%d items=%d page=%d limit=%d", got.Total, len(got.Items), got.Page, got.Limit)
 		}
@@ -186,7 +188,7 @@ func TestCatalogIntegration(t *testing.T) {
 			{"type=nope", nil},
 		}
 		for _, tt := range tests {
-			got := get[ProductList](t, h, "/api/products?"+tt.query, http.StatusOK)
+			got := get[catalog.ProductList](t, h, "/api/products?"+tt.query, http.StatusOK)
 			if !sameSet(slugs(got.Items), tt.want) || got.Total != int64(len(tt.want)) {
 				t.Errorf("%s: got %v (total %d), want %v", tt.query, slugs(got.Items), got.Total, tt.want)
 			}
@@ -194,8 +196,8 @@ func TestCatalogIntegration(t *testing.T) {
 	})
 
 	t.Run("sort", func(t *testing.T) {
-		asc := get[ProductList](t, h, "/api/products?sort=price_asc", http.StatusOK)
-		desc := get[ProductList](t, h, "/api/products?sort=price_desc", http.StatusOK)
+		asc := get[catalog.ProductList](t, h, "/api/products?sort=price_asc", http.StatusOK)
+		desc := get[catalog.ProductList](t, h, "/api/products?sort=price_desc", http.StatusOK)
 		for i := 1; i < len(asc.Items); i++ {
 			if asc.Items[i-1].PriceMinor > asc.Items[i].PriceMinor {
 				t.Fatalf("price_asc not sorted: %v", slugs(asc.Items))
@@ -209,7 +211,7 @@ func TestCatalogIntegration(t *testing.T) {
 	t.Run("pagination", func(t *testing.T) {
 		seen := map[string]bool{}
 		for page := 1; page <= 3; page++ {
-			got := get[ProductList](t, h, fmt.Sprintf("/api/products?limit=3&page=%d", page), http.StatusOK)
+			got := get[catalog.ProductList](t, h, fmt.Sprintf("/api/products?limit=3&page=%d", page), http.StatusOK)
 			want := []int{3, 3, 2}[page-1]
 			if got.Total != 8 || len(got.Items) != want {
 				t.Fatalf("page %d: total=%d items=%d, want 8/%d", page, got.Total, len(got.Items), want)
@@ -221,15 +223,15 @@ func TestCatalogIntegration(t *testing.T) {
 				seen[p.Slug] = true
 			}
 		}
-		past := get[ProductList](t, h, "/api/products?limit=3&page=4", http.StatusOK)
+		past := get[catalog.ProductList](t, h, "/api/products?limit=3&page=4", http.StatusOK)
 		if past.Total != 8 || len(past.Items) != 0 {
 			t.Fatalf("past last page: total=%d items=%d", past.Total, len(past.Items))
 		}
 	})
 
 	t.Run("stock and primary image", func(t *testing.T) {
-		got := get[ProductList](t, h, "/api/products", http.StatusOK)
-		bySlug := map[string]ProductSummary{}
+		got := get[catalog.ProductList](t, h, "/api/products", http.StatusOK)
+		bySlug := map[string]catalog.ProductSummary{}
 		for _, p := range got.Items {
 			bySlug[p.Slug] = p
 		}
@@ -255,7 +257,7 @@ func TestCatalogIntegration(t *testing.T) {
 	})
 
 	t.Run("product detail", func(t *testing.T) {
-		p := get[ProductDetail](t, h, "/api/products/low-poly-tree-pack", http.StatusOK)
+		p := get[catalog.ProductDetail](t, h, "/api/products/low-poly-tree-pack", http.StatusOK)
 		if p.Name != "Low-poly Tree Pack" || p.PriceMinor != 1200 || p.Currency != "USD" || p.Type.Slug != "3d-model" || p.StockAvailable != 22 {
 			t.Fatalf("detail = %+v", p)
 		}
@@ -266,7 +268,7 @@ func TestCatalogIntegration(t *testing.T) {
 			t.Errorf("categories=%v tags=%v", p.Categories, p.Tags)
 		}
 
-		guide := get[ProductDetail](t, h, "/api/products/blender-low-poly-guide", http.StatusOK)
+		guide := get[catalog.ProductDetail](t, h, "/api/products/blender-low-poly-guide", http.StatusOK)
 		if len(guide.Categories) != 1 || guide.Categories[0].Slug != "learning" {
 			t.Errorf("guide categories = %v (inactive category must be hidden)", guide.Categories)
 		}
@@ -281,11 +283,11 @@ func TestCatalogIntegration(t *testing.T) {
 	})
 
 	t.Run("product types and categories", func(t *testing.T) {
-		types := get[struct{ Items []ProductType }](t, h, "/api/product-types", http.StatusOK)
+		types := get[struct{ Items []catalog.ProductType }](t, h, "/api/product-types", http.StatusOK)
 		if len(types.Items) != 5 {
 			t.Errorf("product types = %d, want 5", len(types.Items))
 		}
-		cats := get[struct{ Items []Category }](t, h, "/api/categories", http.StatusOK)
+		cats := get[struct{ Items []catalog.Category }](t, h, "/api/categories", http.StatusOK)
 		if len(cats.Items) != 5 {
 			t.Errorf("categories = %d, want 5 (inactive excluded)", len(cats.Items))
 		}
@@ -295,4 +297,9 @@ func TestCatalogIntegration(t *testing.T) {
 			}
 		}
 	})
+}
+
+// errorResponse is the body of every non-2xx API response.
+type errorResponse struct {
+	Error string `json:"error"`
 }

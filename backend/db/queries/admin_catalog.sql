@@ -7,6 +7,10 @@
 SELECT pt.*, (SELECT COUNT(*) FROM products p WHERE p.product_type_id = pt.id) AS product_count
 FROM product_types pt ORDER BY pt.name;
 
+-- name: AdminGetProductType :one
+SELECT pt.*, (SELECT COUNT(*) FROM products p WHERE p.product_type_id = pt.id) AS product_count
+FROM product_types pt WHERE pt.id = ?;
+
 -- name: GetProductType :one
 SELECT * FROM product_types WHERE id = ?;
 
@@ -43,6 +47,10 @@ DELETE FROM categories WHERE id = ?;
 -- name: AdminListTags :many
 SELECT t.*, (SELECT COUNT(*) FROM product_tags pt WHERE pt.tag_id = t.id) AS product_count
 FROM tags t ORDER BY t.name;
+
+-- name: AdminGetTag :one
+SELECT t.*, (SELECT COUNT(*) FROM product_tags pt WHERE pt.tag_id = t.id) AS product_count
+FROM tags t WHERE t.id = ?;
 
 -- name: GetTag :one
 SELECT * FROM tags WHERE id = ?;

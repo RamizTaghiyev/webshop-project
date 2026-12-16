@@ -1,4 +1,4 @@
-package api
+package checkout
 
 // Order state changes shared by the Stripe webhook and the sweeper. Each one
 // runs in a transaction that locks the order row first, and only moves a PENDING
@@ -17,23 +17,23 @@ import (
 
 // finishOrder marks a PENDING order PAID and moves its copies from reserved to sold.
 // It returns the order's status before the call ("" if there is no such order);
-// anything but "PENDING" means nothing changed.
-func (s *Server) finishOrder(ctx context.Context, orderID string) (string, error) {
-	return s.closeOrder(ctx, orderID, (*db.Queries).SellReservedStock, (*db.Queries).MarkOrderPaid)
+// anything but PENDING means nothing changed.
+func (h *Handler) finishOrder(ctx context.Context, orderID string) (string, error) {
+	return h.closeOrder(ctx, orderID, (*db.Queries).SellReservedStock, (*db.Queries).MarkOrderPaid)
 }
 
 // releaseOrder marks a PENDING order EXPIRED and gives its reserved copies back.
 // The return value is as for finishOrder.
-func (s *Server) releaseOrder(ctx context.Context, orderID string) (string, error) {
-	return s.closeOrder(ctx, orderID, (*db.Queries).ReleaseStock, (*db.Queries).MarkOrderExpired)
+func (h *Handler) releaseOrder(ctx context.Context, orderID string) (string, error) {
+	return h.closeOrder(ctx, orderID, (*db.Queries).ReleaseStock, (*db.Queries).MarkOrderExpired)
 }
 
-func (s *Server) closeOrder(ctx context.Context, orderID string,
+func (h *Handler) closeOrder(ctx context.Context, orderID string,
 	stock func(*db.Queries, context.Context, string) (int64, error),
 	mark func(*db.Queries, context.Context, string) (int64, error),
 ) (string, error) {
 	var before string
-	err := s.inTx(ctx, func(q *db.Queries) error {
+	err := h.inTx(ctx, func(q *db.Queries) error {
 		o, err := q.GetOrderForUpdate(ctx, orderID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
@@ -42,7 +42,7 @@ func (s *Server) closeOrder(ctx context.Context, orderID string,
 			return err
 		}
 		before = o.Status
-		if o.Status != "PENDING" {
+		if o.Status != db.OrderPending {
 			return nil
 		}
 		items, err := q.ListOrderItems(ctx, orderID)
@@ -68,28 +68,28 @@ func (s *Server) closeOrder(ctx context.Context, orderID string,
 }
 
 const (
-	// sweepGrace lets Stripe's own expiry webhook arrive first; the sweeper is only a safety net.
-	sweepGrace = 5 * time.Minute
+	// SweepGrace lets Stripe's own expiry webhook arrive first; the sweeper is only a safety net.
+	SweepGrace = 5 * time.Minute
 	sweepBatch = 100
 )
 
-// SweepExpiredOrders releases PENDING orders whose hold ended more than sweepGrace
+// SweepExpiredOrders releases PENDING orders whose hold ended more than SweepGrace
 // before now. It returns how many orders it released.
-func (s *Server) SweepExpiredOrders(ctx context.Context, now time.Time) (int, error) {
+func (h *Handler) SweepExpiredOrders(ctx context.Context, now time.Time) (int, error) {
 	released := 0
 	for {
-		ids, err := s.q.ListStalePendingOrders(ctx, db.ListStalePendingOrdersParams{
-			ExpiresAt: now.Add(-sweepGrace), Limit: sweepBatch,
+		ids, err := h.q.ListStalePendingOrders(ctx, db.ListStalePendingOrdersParams{
+			ExpiresAt: now.Add(-SweepGrace), Limit: sweepBatch,
 		})
 		if err != nil {
 			return released, err
 		}
 		for _, id := range ids {
-			before, err := s.releaseOrder(ctx, id)
+			before, err := h.releaseOrder(ctx, id)
 			if err != nil {
 				return released, err
 			}
-			if before == "PENDING" {
+			if before == db.OrderPending {
 				released++
 			}
 		}
@@ -100,7 +100,7 @@ func (s *Server) SweepExpiredOrders(ctx context.Context, now time.Time) (int, er
 }
 
 // RunSweeper calls SweepExpiredOrders every interval until ctx is cancelled.
-func (s *Server) RunSweeper(ctx context.Context, every time.Duration) {
+func (h *Handler) RunSweeper(ctx context.Context, every time.Duration) {
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
@@ -108,7 +108,7 @@ func (s *Server) RunSweeper(ctx context.Context, every time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			n, err := s.SweepExpiredOrders(ctx, time.Now())
+			n, err := h.SweepExpiredOrders(ctx, time.Now())
 			if err != nil && ctx.Err() == nil {
 				log.Printf("sweeper: %v", err)
 			}
