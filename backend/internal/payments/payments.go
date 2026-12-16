@@ -1,65 +1,70 @@
-// Package payments hides the payment provider (Stripe) behind a small interface,
+// Package payments hides the payment provider (Xsolla) behind a small interface,
 // so the API can be tested with an in-memory fake instead of the network.
 package payments
 
 import (
 	"context"
 	"errors"
-	"time"
 )
 
-// ErrBadSignature means a webhook body was not signed by the provider.
-var ErrBadSignature = errors.New("webhook signature check failed")
+// ErrUnknownOrder means the provider has no such order for that buyer.
+var ErrUnknownOrder = errors.New("payment provider: unknown order")
 
-// Item is one line of a checkout: a single copy of a product.
+// Item is one line of a checkout: a single copy of a product, by the provider's SKU.
 type Item struct {
-	ProductID  string
+	SKU        string
 	Name       string
 	PriceMinor int64
 }
 
-// SessionRequest describes the checkout page to create for an order.
+// SessionRequest describes the hosted payment page to create for an order.
 type SessionRequest struct {
-	OrderID   string
-	Email     string
-	Currency  string // ISO code, upper case
-	Items     []Item
-	ExpiresAt time.Time
+	// OrderID is our order id; it is also the buyer's id at the provider (guests have no account).
+	OrderID  string
+	Email    string
+	Currency string // ISO code, upper case
+	Items    []Item
 }
 
-// Session is a created hosted checkout page.
+// Session is a created hosted payment page.
 type Session struct {
-	ID  string
-	URL string
+	ProviderOrderID string
+	URL             string
+	// TotalMinor and Currency are what the provider will charge; checkout refuses
+	// the order if they differ from our prices (the provider's catalog changed).
+	TotalMinor int64
+	Currency   string
 }
 
-// EventKind is what a webhook tells us about a checkout session.
-type EventKind int
+// OrderStatus is the provider's view of an order.
+type OrderStatus string
 
 const (
-	// EventIgnored covers event types we don't act on.
-	EventIgnored EventKind = iota
-	// EventPaid: the buyer paid; the order can be fulfilled.
-	EventPaid
-	// EventExpired: the session ended without payment; release the stock.
-	EventExpired
-	// EventPending: checkout finished but the money hasn't arrived yet.
-	EventPending
+	StatusNew      OrderStatus = "new"      // payment page created, not paid
+	StatusPaid     OrderStatus = "paid"     // paid
+	StatusDone     OrderStatus = "done"     // paid and delivered on the provider's side
+	StatusCanceled OrderStatus = "canceled" // cancelled or refunded
+	StatusExpired  OrderStatus = "expired"  // never paid
 )
 
-// Event is a verified webhook, reduced to what the shop needs.
-type Event struct {
-	ID        string // provider's event id, for logs
-	Type      string // provider's event type, for logs
-	Kind      EventKind
-	OrderID   string
-	SessionID string
+// Paid reports whether the money arrived.
+func (s OrderStatus) Paid() bool { return s == StatusPaid || s == StatusDone }
+
+// CatalogItem is a purchasable item from the provider's catalog.
+type CatalogItem struct {
+	SKU         string
+	Name        string
+	Description string
+	ImageURL    string
+	PriceMinor  int64
+	Currency    string
 }
 
-// Provider creates checkout sessions and verifies webhooks.
+// Provider creates payment pages, reports order status and lists the catalog.
 type Provider interface {
 	CreateSession(ctx context.Context, req SessionRequest) (Session, error)
-	// ParseWebhook checks the signature header and decodes the event.
-	// It returns ErrBadSignature (wrapped) if the body wasn't signed by the provider.
-	ParseWebhook(body []byte, signatureHeader string) (Event, error)
+	// OrderStatus looks up an order; orderID is ours (the buyer id), providerOrderID the provider's.
+	OrderStatus(ctx context.Context, orderID, providerOrderID string) (OrderStatus, error)
+	// Catalog lists the items that can be bought with real money.
+	Catalog(ctx context.Context) ([]CatalogItem, error)
 }

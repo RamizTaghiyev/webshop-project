@@ -234,13 +234,7 @@ func (h *Handler) handleUploadMedia(w http.ResponseWriter, r *http.Request) {
 			m.SortOrder = int32(n)
 		}
 		wantPrimary, _ := strconv.ParseBool(up.fields["is_primary"])
-		if f, err := h.store.Open(up.key); err == nil {
-			if cfg, _, err := image.DecodeConfig(f); err == nil && cfg.Width > 0 && cfg.Height > 0 {
-				m.Width.Int32, m.Width.Valid = int32(cfg.Width), true
-				m.Height.Int32, m.Height.Valid = int32(cfg.Height), true
-			}
-			f.Close()
-		}
+		m.Width, m.Height = h.imageSize(up.key)
 		return h.inTx(r.Context(), func(q *db.Queries) error {
 			ctx := r.Context()
 			if _, err := q.GetProductForUpdate(ctx, productID); err != nil {
@@ -269,6 +263,20 @@ func (h *Handler) handleUploadMedia(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.writeMedia(w, r, http.StatusCreated, mediaID)
+}
+
+// imageSize reads a stored image's dimensions (NULL if they can't be read, e.g. WebP).
+func (h *Handler) imageSize(key string) (width, height sql.NullInt32) {
+	f, err := h.store.Open(key)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	if cfg, _, err := image.DecodeConfig(f); err == nil && cfg.Width > 0 && cfg.Height > 0 {
+		width = sql.NullInt32{Int32: int32(cfg.Width), Valid: true}
+		height = sql.NullInt32{Int32: int32(cfg.Height), Valid: true}
+	}
+	return
 }
 
 type mediaInput struct {

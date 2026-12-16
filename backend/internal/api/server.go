@@ -2,7 +2,7 @@
 //
 //	catalog/   public storefront (products, taxonomy, preview images)
 //	admin/     admin login, admin accounts, catalog management
-//	checkout/  guest checkout, Stripe webhook, stock-hold sweeper
+//	checkout/  guest checkout (Xsolla Pay Station), order status, payment polling + stock-hold sweeper
 //
 // Shared HTTP helpers live in internal/httpx.
 package api
@@ -32,12 +32,12 @@ type Server struct {
 }
 
 // NewServer wires the handlers. pay may be nil: the shop then runs without
-// checkout (POST /api/checkout and the webhook answer 503).
+// checkout (POST /api/checkout and the Xsolla import answer 503).
 func NewServer(conn *sql.DB, cfg config.Config, store *storage.Local, pay payments.Provider) *Server {
 	return &Server{
 		db:       conn,
 		catalog:  catalog.New(db.New(conn), store),
-		admin:    admin.New(conn, cfg, store),
+		admin:    admin.New(conn, cfg, store, pay),
 		checkout: checkout.New(conn, pay),
 	}
 }
@@ -58,7 +58,12 @@ func (s *Server) SweepExpiredOrders(ctx context.Context, now time.Time) (int, er
 	return s.checkout.SweepExpiredOrders(ctx, now)
 }
 
-// RunSweeper calls SweepExpiredOrders every interval until ctx is cancelled.
+// PollOrders asks the payment provider about orders whose payment may still change.
+func (s *Server) PollOrders(ctx context.Context, now time.Time) (int, error) {
+	return s.checkout.PollOrders(ctx, now)
+}
+
+// RunSweeper polls the payment provider and releases stale holds every interval until ctx is cancelled.
 func (s *Server) RunSweeper(ctx context.Context, every time.Duration) {
 	s.checkout.RunSweeper(ctx, every)
 }

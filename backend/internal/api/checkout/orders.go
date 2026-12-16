@@ -1,8 +1,12 @@
 package checkout
 
-// Order state changes shared by the Stripe webhook and the sweeper. Each one
-// runs in a transaction that locks the order row first, and only moves a PENDING
-// order, so repeated webhooks and sweeper races are harmless.
+// Order state. Xsolla can't send webhooks for a project we don't own (the demo
+// project), so the shop polls Xsolla's order status: in the background every
+// minute (RunSweeper) and when the buyer looks at the order (GET /api/orders/{id}).
+//
+// Every change runs in a transaction that locks the order row first and only
+// moves an order out of the expected status, so concurrent polls and repeated
+// answers are harmless.
 
 import (
 	"context"
@@ -13,6 +17,18 @@ import (
 	"time"
 
 	"github.com/RamizTaghiyev/webshop-project/backend/internal/db"
+	"github.com/RamizTaghiyev/webshop-project/backend/internal/payments"
+)
+
+const (
+	// SweepGrace is extra time after the hold before unpaid stock is released,
+	// for buyers who are still in the middle of paying.
+	SweepGrace = 5 * time.Minute
+	sweepBatch = 100
+	// pollWindow is how long after its hold an order is still polled, to catch a
+	// late payment for an expired order or a refund of a paid one.
+	pollWindow = 24 * time.Hour
+	pollBatch  = 200
 )
 
 // finishOrder marks a PENDING order PAID and moves its copies from reserved to sold.
@@ -67,14 +83,114 @@ func (h *Handler) closeOrder(ctx context.Context, orderID string,
 	return before, nil
 }
 
-const (
-	// SweepGrace lets Stripe's own expiry webhook arrive first; the sweeper is only a safety net.
-	SweepGrace = 5 * time.Minute
-	sweepBatch = 100
-)
+var errSoldOut = errors.New("sold out")
+
+// sellLate handles money that arrived after an order EXPIRED (its hold was
+// released): it sells the copies again if every product still has one, and
+// marks the order PAID. It reports whether it did.
+func (h *Handler) sellLate(ctx context.Context, orderID string) (bool, error) {
+	err := h.inTx(ctx, func(q *db.Queries) error {
+		o, err := q.GetOrderForUpdate(ctx, orderID)
+		if err != nil {
+			return err
+		}
+		if o.Status != db.OrderExpired {
+			return errSoldOut // already handled
+		}
+		items, err := q.ListOrderItems(ctx, orderID)
+		if err != nil {
+			return err
+		}
+		for _, it := range items {
+			n, err := q.SellAvailableStock(ctx, it.ProductID)
+			if err != nil {
+				return err
+			}
+			if n == 0 {
+				return errSoldOut // rolls back the copies sold so far
+			}
+		}
+		_, err = q.MarkExpiredOrderPaid(ctx, orderID)
+		return err
+	})
+	if errors.Is(err, errSoldOut) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// pollOrder asks Xsolla about one order and acts on a status it hasn't seen yet.
+func (h *Handler) pollOrder(ctx context.Context, o db.Order) error {
+	if h.pay == nil || !o.PaymentOrderID.Valid {
+		return nil
+	}
+	st, err := h.pay.OrderStatus(ctx, o.ID, o.PaymentOrderID.String)
+	if errors.Is(err, payments.ErrUnknownOrder) {
+		st = payments.StatusExpired // Xsolla forgot it: it was never paid
+	} else if err != nil {
+		return err
+	}
+	if o.ProviderStatus.String == string(st) {
+		return nil
+	}
+	switch {
+	case st.Paid() && o.Status == db.OrderPending:
+		if _, err := h.finishOrder(ctx, o.ID); err != nil {
+			return err
+		}
+		log.Printf("order %s paid (xsolla order %s)", o.ID, o.PaymentOrderID.String)
+	case st.Paid() && o.Status == db.OrderExpired:
+		sold, err := h.sellLate(ctx, o.ID)
+		if err != nil {
+			return err
+		}
+		if sold {
+			log.Printf("order %s paid after its hold ended; copies sold again", o.ID)
+		} else {
+			log.Printf("WARNING order %s was paid after it EXPIRED and is sold out; refund xsolla order %s", o.ID, o.PaymentOrderID.String)
+		}
+	case (st == payments.StatusCanceled || st == payments.StatusExpired) && o.Status == db.OrderPending:
+		if _, err := h.releaseOrder(ctx, o.ID); err != nil {
+			return err
+		}
+		log.Printf("order %s %s at xsolla; stock released", o.ID, st)
+	case st == payments.StatusCanceled && o.Status == db.OrderPaid:
+		// A refund. The copies stay sold: the buyer may already have the files.
+		if _, err := h.q.MarkOrderRefunded(ctx, o.ID); err != nil {
+			return err
+		}
+		log.Printf("order %s refunded at xsolla", o.ID)
+	}
+	return h.q.SetOrderProviderStatus(ctx, db.SetOrderProviderStatusParams{
+		ProviderStatus: sql.NullString{String: string(st), Valid: true}, ID: o.ID,
+	})
+}
+
+// PollOrders asks Xsolla about every order whose payment may still change and
+// returns how many polls failed (each failure is logged; the next run retries).
+func (h *Handler) PollOrders(ctx context.Context, now time.Time) (failed int, err error) {
+	if h.pay == nil {
+		return 0, nil
+	}
+	orders, err := h.q.ListOrdersToPoll(ctx, db.ListOrdersToPollParams{Since: now.Add(-pollWindow), Limit: pollBatch})
+	if err != nil {
+		return 0, err
+	}
+	for _, o := range orders {
+		if err := h.pollOrder(ctx, o); err != nil {
+			if ctx.Err() != nil {
+				return failed, ctx.Err()
+			}
+			log.Printf("poll order %s: %v", o.ID, err)
+			failed++
+		}
+	}
+	return failed, nil
+}
 
 // SweepExpiredOrders releases PENDING orders whose hold ended more than SweepGrace
-// before now. It returns how many orders it released.
+// before now, after one last look at Xsolla (a payment wins). It returns how many
+// orders it released.
 func (h *Handler) SweepExpiredOrders(ctx context.Context, now time.Time) (int, error) {
 	released := 0
 	for {
@@ -85,6 +201,11 @@ func (h *Handler) SweepExpiredOrders(ctx context.Context, now time.Time) (int, e
 			return released, err
 		}
 		for _, id := range ids {
+			if o, err := h.q.GetOrder(ctx, id); err == nil {
+				if err := h.pollOrder(ctx, o); err != nil {
+					log.Printf("sweeper: poll order %s: %v", id, err)
+				}
+			}
 			before, err := h.releaseOrder(ctx, id)
 			if err != nil {
 				return released, err
@@ -99,7 +220,7 @@ func (h *Handler) SweepExpiredOrders(ctx context.Context, now time.Time) (int, e
 	}
 }
 
-// RunSweeper calls SweepExpiredOrders every interval until ctx is cancelled.
+// RunSweeper polls Xsolla and releases stale holds every interval until ctx is cancelled.
 func (h *Handler) RunSweeper(ctx context.Context, every time.Duration) {
 	t := time.NewTicker(every)
 	defer t.Stop()
@@ -108,6 +229,9 @@ func (h *Handler) RunSweeper(ctx context.Context, every time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			if _, err := h.PollOrders(ctx, time.Now()); err != nil && ctx.Err() == nil {
+				log.Printf("sweeper: poll: %v", err)
+			}
 			n, err := h.SweepExpiredOrders(ctx, time.Now())
 			if err != nil && ctx.Err() == nil {
 				log.Printf("sweeper: %v", err)

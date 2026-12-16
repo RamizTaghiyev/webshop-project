@@ -959,7 +959,6 @@ const getProductForUpdate = `-- name: GetProductForUpdate :one
 SELECT id, product_type_id, sku, name, slug, short_description, description, price_minor, currency, status, created_by, published_at, created_at, updated_at FROM products WHERE id = ? FOR UPDATE
 `
 
-// GetProductForUpdate locks the product row for the rest of the transaction.
 func (q *Queries) GetProductForUpdate(ctx context.Context, id string) (Product, error) {
 	row := q.db.QueryRowContext(ctx, getProductForUpdate, id)
 	var i Product
@@ -982,12 +981,42 @@ func (q *Queries) GetProductForUpdate(ctx context.Context, id string) (Product, 
 	return i, err
 }
 
+const getProductIDBySKU = `-- name: GetProductIDBySKU :one
+SELECT id FROM products WHERE sku = ?
+`
+
+// GetProductForUpdate locks the product row for the rest of the transaction.
+func (q *Queries) GetProductIDBySKU(ctx context.Context, sku sql.NullString) (string, error) {
+	row := q.db.QueryRowContext(ctx, getProductIDBySKU, sku)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
 const getProductType = `-- name: GetProductType :one
 SELECT id, name, slug, description, is_active, created_at FROM product_types WHERE id = ?
 `
 
 func (q *Queries) GetProductType(ctx context.Context, id string) (ProductType, error) {
 	row := q.db.QueryRowContext(ctx, getProductType, id)
+	var i ProductType
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Slug,
+		&i.Description,
+		&i.IsActive,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const getProductTypeBySlug = `-- name: GetProductTypeBySlug :one
+SELECT id, name, slug, description, is_active, created_at FROM product_types WHERE slug = ?
+`
+
+func (q *Queries) GetProductTypeBySlug(ctx context.Context, slug string) (ProductType, error) {
+	row := q.db.QueryRowContext(ctx, getProductTypeBySlug, slug)
 	var i ProductType
 	err := row.Scan(
 		&i.ID,
@@ -1195,6 +1224,34 @@ type UpdateProductFileAccessParams struct {
 
 func (q *Queries) UpdateProductFileAccess(ctx context.Context, arg UpdateProductFileAccessParams) error {
 	_, err := q.db.ExecContext(ctx, updateProductFileAccess, arg.AccessLevel, arg.ID)
+	return err
+}
+
+const updateProductFromXsolla = `-- name: UpdateProductFromXsolla :exec
+UPDATE products
+SET name = ?, short_description = ?, description = ?, price_minor = ?, currency = ?
+WHERE id = ?
+`
+
+type UpdateProductFromXsollaParams struct {
+	Name             string
+	ShortDescription sql.NullString
+	Description      sql.NullString
+	PriceMinor       int64
+	Currency         string
+	ID               string
+}
+
+// UpdateProductFromXsolla refreshes what the Xsolla catalog owns: name, texts, price.
+func (q *Queries) UpdateProductFromXsolla(ctx context.Context, arg UpdateProductFromXsollaParams) error {
+	_, err := q.db.ExecContext(ctx, updateProductFromXsolla,
+		arg.Name,
+		arg.ShortDescription,
+		arg.Description,
+		arg.PriceMinor,
+		arg.Currency,
+		arg.ID,
+	)
 	return err
 }
 
