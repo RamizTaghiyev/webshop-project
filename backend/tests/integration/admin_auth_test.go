@@ -1,4 +1,4 @@
-package api
+package integration
 
 import (
 	"context"
@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/RamizTaghiyev/webshop-project/backend/internal/api/admin"
 	"github.com/RamizTaghiyev/webshop-project/backend/internal/auth"
 	"github.com/RamizTaghiyev/webshop-project/backend/internal/db"
 )
@@ -28,7 +29,7 @@ func (a authHarness) do(method, path, body, cookie string, hdr ...string) *httpt
 		req.Header.Set("Content-Type", "application/json")
 	}
 	if cookie != "" {
-		req.AddCookie(&http.Cookie{Name: sessionCookie, Value: cookie})
+		req.AddCookie(&http.Cookie{Name: admin.SessionCookie, Value: cookie})
 	}
 	for i := 0; i+1 < len(hdr); i += 2 {
 		req.Header.Set(hdr[i], hdr[i+1])
@@ -51,7 +52,7 @@ func (a authHarness) login(login, password string) string {
 	rec := a.do("POST", "/api/admin/login", `{"login":"`+login+`","password":"`+password+`"}`, "")
 	a.expect(rec, http.StatusOK, "login "+login)
 	for _, c := range rec.Result().Cookies() {
-		if c.Name == sessionCookie {
+		if c.Name == admin.SessionCookie {
 			if !c.HttpOnly || c.SameSite != http.SameSiteStrictMode || c.Path != "/api/admin" {
 				a.t.Fatalf("session cookie flags: %+v", c)
 			}
@@ -124,7 +125,7 @@ func TestAdminAuthIntegration(t *testing.T) {
 	})
 
 	t.Run("me", func(t *testing.T) {
-		me := decode[AdminView](t, a.do("GET", "/api/admin/me", "", superCookie))
+		me := decode[admin.AdminView](t, a.do("GET", "/api/admin/me", "", superCookie))
 		if me.ID != superID || me.Role != "SUPERADMIN" || me.LastLoginAt == nil {
 			t.Fatalf("me = %+v", me)
 		}
@@ -137,7 +138,7 @@ func TestAdminAuthIntegration(t *testing.T) {
 	t.Run("superadmin creates an admin", func(t *testing.T) {
 		rec := a.do("POST", "/api/admin/admins", `{"username":"alice","email":"Alice@Example.com","password":"alice-password"}`, superCookie)
 		a.expect(rec, 201, "create admin")
-		v := decode[AdminView](t, rec)
+		v := decode[admin.AdminView](t, rec)
 		if v.Role != "ADMIN" || v.Status != "ACTIVE" || v.Email != "alice@example.com" {
 			t.Fatalf("created = %+v", v)
 		}
@@ -148,7 +149,7 @@ func TestAdminAuthIntegration(t *testing.T) {
 		a.expect(a.do("POST", "/api/admin/admins", `{"username":"bob","email":"not-an-email","password":"bob-password"}`, superCookie), 400, "bad email")
 		a.expect(a.do("POST", "/api/admin/admins", `{"username":"bob","email":"bob@example.com","password":"bob-password","role":"OWNER"}`, superCookie), 400, "bad role")
 
-		list := decode[struct{ Items []AdminView }](t, a.do("GET", "/api/admin/admins", "", superCookie))
+		list := decode[struct{ Items []admin.AdminView }](t, a.do("GET", "/api/admin/admins", "", superCookie))
 		if len(list.Items) != 3 { // seed, root, alice
 			t.Fatalf("list = %+v", list.Items)
 		}
@@ -175,14 +176,14 @@ func TestAdminAuthIntegration(t *testing.T) {
 		a.expect(a.do("GET", "/api/admin/me", "", aliceCookie), 401, "disabled alice's session")
 		a.expect(a.do("POST", "/api/admin/login", `{"login":"alice","password":"alice-password"}`, ""), 401, "disabled alice logs in")
 
-		v := decode[AdminView](t, a.do("PATCH", "/api/admin/admins/"+adminID, `{"status":"ACTIVE","password":"new-alice-password"}`, superCookie))
+		v := decode[admin.AdminView](t, a.do("PATCH", "/api/admin/admins/"+adminID, `{"status":"ACTIVE","password":"new-alice-password"}`, superCookie))
 		if v.Status != "ACTIVE" {
 			t.Fatalf("after enable: %+v", v)
 		}
 		a.expect(a.do("POST", "/api/admin/login", `{"login":"alice","password":"alice-password"}`, ""), 401, "old password")
 		aliceCookie = a.login("alice", "new-alice-password")
 
-		v = decode[AdminView](t, a.do("PATCH", "/api/admin/admins/"+adminID, `{"role":"SUPERADMIN"}`, superCookie))
+		v = decode[admin.AdminView](t, a.do("PATCH", "/api/admin/admins/"+adminID, `{"role":"SUPERADMIN"}`, superCookie))
 		if v.Role != "SUPERADMIN" {
 			t.Fatalf("after promote: %+v", v)
 		}

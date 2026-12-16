@@ -1,4 +1,4 @@
-package api
+package catalog
 
 import (
 	"net/url"
@@ -60,7 +60,7 @@ func TestBooleanSearch(t *testing.T) {
 		"":                         "",
 		"tree":                     "+tree*",
 		"Low-poly  Tree":           "+low* +poly* +tree*",
-		`+forest -tree* "x" (a)~<`: "+forest* +tree*", // operators stripped, short words dropped
+		`+forest -tree* "x" (a)~<`: "+forest* +tree*",  // operators stripped, short words dropped
 		"the trees of the forest":  "+trees* +forest*", // stopwords dropped
 		"a 3d":                     "",
 		"Überwald":                 "+überwald*",

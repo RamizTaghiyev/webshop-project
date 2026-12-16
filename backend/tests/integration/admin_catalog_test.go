@@ -1,4 +1,4 @@
-package api
+package integration
 
 import (
 	"bytes"
@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/RamizTaghiyev/webshop-project/backend/internal/api/admin"
+	"github.com/RamizTaghiyev/webshop-project/backend/internal/api/catalog"
 	"github.com/RamizTaghiyev/webshop-project/backend/internal/auth"
 	"github.com/RamizTaghiyev/webshop-project/backend/internal/db"
 )
@@ -30,7 +32,7 @@ func (a authHarness) upload(path, cookie, filename string, content []byte, field
 	mw.Close()
 	req := httptest.NewRequest("POST", path, &body)
 	req.Header.Set("Content-Type", mw.FormDataContentType())
-	req.AddCookie(&http.Cookie{Name: sessionCookie, Value: cookie})
+	req.AddCookie(&http.Cookie{Name: admin.SessionCookie, Value: cookie})
 	rec := httptest.NewRecorder()
 	a.h.ServeHTTP(rec, req)
 	return rec
@@ -69,7 +71,7 @@ func TestAdminCatalogIntegration(t *testing.T) {
 	t.Run("product types", func(t *testing.T) {
 		rec := a.do("POST", "/api/admin/product-types", `{"name":"Font Files","description":"TTF and OTF"}`, c)
 		a.expect(rec, 201, "create type")
-		pt := decode[AdminProductType](t, rec)
+		pt := decode[admin.ProductType](t, rec)
 		if pt.Slug != "font-files" || !pt.IsActive {
 			t.Fatalf("type = %+v", pt)
 		}
@@ -77,7 +79,7 @@ func TestAdminCatalogIntegration(t *testing.T) {
 		a.expect(a.do("POST", "/api/admin/product-types", `{"slug":"x"}`, c), 400, "missing name")
 		a.expect(a.do("POST", "/api/admin/product-types", `{"name":"X","slug":"Bad Slug"}`, c), 400, "bad slug")
 
-		pt = decode[AdminProductType](t, a.do("PATCH", "/api/admin/product-types/"+pt.ID, `{"is_active":false,"description":null}`, c))
+		pt = decode[admin.ProductType](t, a.do("PATCH", "/api/admin/product-types/"+pt.ID, `{"is_active":false,"description":null}`, c))
 		if pt.IsActive || pt.Description != nil || pt.Name != "Font Files" {
 			t.Fatalf("patched type = %+v", pt)
 		}
@@ -87,10 +89,10 @@ func TestAdminCatalogIntegration(t *testing.T) {
 	})
 
 	t.Run("categories", func(t *testing.T) {
-		parent := decode[AdminCategory](t, a.do("POST", "/api/admin/categories", `{"name":"Music"}`, c))
+		parent := decode[admin.Category](t, a.do("POST", "/api/admin/categories", `{"name":"Music"}`, c))
 		rec := a.do("POST", "/api/admin/categories", `{"name":"Ambient","parent_id":"`+parent.ID+`","sort_order":2}`, c)
 		a.expect(rec, 201, "create child")
-		child := decode[AdminCategory](t, rec)
+		child := decode[admin.Category](t, rec)
 		if child.ParentID == nil || *child.ParentID != parent.ID || child.SortOrder != 2 {
 			t.Fatalf("child = %+v", child)
 		}
@@ -105,28 +107,28 @@ func TestAdminCatalogIntegration(t *testing.T) {
 
 	var tagID string
 	t.Run("tags", func(t *testing.T) {
-		tag := decode[AdminTag](t, a.do("POST", "/api/admin/tags", `{"name":"Retro Wave"}`, c))
+		tag := decode[admin.Tag](t, a.do("POST", "/api/admin/tags", `{"name":"Retro Wave"}`, c))
 		if tag.Slug != "retro-wave" {
 			t.Fatalf("tag = %+v", tag)
 		}
-		tag = decode[AdminTag](t, a.do("PATCH", "/api/admin/tags/"+tag.ID, `{"name":"Retrowave","slug":"retrowave"}`, c))
+		tag = decode[admin.Tag](t, a.do("PATCH", "/api/admin/tags/"+tag.ID, `{"name":"Retrowave","slug":"retrowave"}`, c))
 		if tag.Name != "Retrowave" || tag.Slug != "retrowave" {
 			t.Fatalf("renamed tag = %+v", tag)
 		}
 		tagID = tag.ID
-		list := decode[struct{ Items []AdminTag }](t, a.do("GET", "/api/admin/tags", "", c))
+		list := decode[struct{ Items []admin.Tag }](t, a.do("GET", "/api/admin/tags", "", c))
 		if len(list.Items) < 2 {
 			t.Fatalf("tags = %+v", list.Items)
 		}
 	})
 
-	var p AdminProduct
+	var p admin.Product
 	t.Run("create product", func(t *testing.T) {
 		body := `{"name":"Neon Grid Pack","price_minor":1500,"currency":"eur","product_type_id":"` + seedType3D +
 			`","category_ids":["` + seedCategoryEnv + `","` + seedCategoryEnv + `"],"tag_ids":["` + tagID + `"],"stock_total":5}`
 		rec := a.do("POST", "/api/admin/products", body, c)
 		a.expect(rec, 201, "create product")
-		p = decode[AdminProduct](t, rec)
+		p = decode[admin.Product](t, rec)
 		if p.Status != "DRAFT" || p.Slug != "neon-grid-pack" || p.Currency != "EUR" || p.Stock.Total != 5 ||
 			p.Stock.Available != 5 || len(p.Categories) != 1 || len(p.Tags) != 1 || p.PublishedAt != nil {
 			t.Fatalf("product = %+v", p)
@@ -145,7 +147,7 @@ func TestAdminCatalogIntegration(t *testing.T) {
 	})
 
 	t.Run("update product", func(t *testing.T) {
-		u := decode[AdminProduct](t, a.do("PATCH", "/api/admin/products/"+p.ID, `{"name":"Neon Grid Pack Deluxe","sku":"NGP-1","tag_ids":[]}`, c))
+		u := decode[admin.Product](t, a.do("PATCH", "/api/admin/products/"+p.ID, `{"name":"Neon Grid Pack Deluxe","sku":"NGP-1","tag_ids":[]}`, c))
 		if u.Name != "Neon Grid Pack Deluxe" || u.Slug != "neon-grid-pack" || u.SKU == nil || len(u.Tags) != 0 || len(u.Categories) != 1 {
 			t.Fatalf("updated = %+v", u)
 		}
@@ -159,13 +161,13 @@ func TestAdminCatalogIntegration(t *testing.T) {
 	t.Run("media", func(t *testing.T) {
 		rec := a.upload("/api/admin/products/"+p.ID+"/media", c, "grid.png", pngBytes(t, 3, 2), map[string]string{"alt_text": "Grid"})
 		a.expect(rec, 201, "upload image")
-		m := decode[AdminMedia](t, rec)
+		m := decode[admin.Media](t, rec)
 		if !m.IsPrimary || m.Width == nil || *m.Width != 3 || *m.Height != 2 || m.MimeType != "image/png" || m.URL == nil {
 			t.Fatalf("media = %+v", m)
 		}
 		primaryID = m.ID
 
-		m2 := decode[AdminMedia](t, a.upload("/api/admin/products/"+p.ID+"/media", c, "b.png", pngBytes(t, 4, 4), nil))
+		m2 := decode[admin.Media](t, a.upload("/api/admin/products/"+p.ID+"/media", c, "b.png", pngBytes(t, 4, 4), nil))
 		if m2.IsPrimary {
 			t.Fatal("second image became primary")
 		}
@@ -182,11 +184,11 @@ func TestAdminCatalogIntegration(t *testing.T) {
 		}
 		a.expect(a.do("GET", "/api/media/%2e%2e/%2e%2e/etc/passwd", "", ""), 404, "path traversal")
 
-		m2 = decode[AdminMedia](t, a.do("PATCH", "/api/admin/media/"+secondID, `{"is_primary":true,"alt_text":"Second"}`, c))
+		m2 = decode[admin.Media](t, a.do("PATCH", "/api/admin/media/"+secondID, `{"is_primary":true,"alt_text":"Second"}`, c))
 		if !m2.IsPrimary {
 			t.Fatal("not primary after patch")
 		}
-		full := decode[AdminProduct](t, a.do("GET", "/api/admin/products/"+p.ID, "", c))
+		full := decode[admin.Product](t, a.do("GET", "/api/admin/products/"+p.ID, "", c))
 		primaries := 0
 		for _, m := range full.Media {
 			if m.IsPrimary {
@@ -197,7 +199,7 @@ func TestAdminCatalogIntegration(t *testing.T) {
 			t.Fatalf("media after switch: %+v", full.Media)
 		}
 		a.expect(a.do("DELETE", "/api/admin/media/"+secondID, "", c), 204, "delete primary")
-		full = decode[AdminProduct](t, a.do("GET", "/api/admin/products/"+p.ID, "", c))
+		full = decode[admin.Product](t, a.do("GET", "/api/admin/products/"+p.ID, "", c))
 		if len(full.Media) != 1 || !full.Media[0].IsPrimary || full.Media[0].ID != primaryID {
 			t.Fatalf("after delete: %+v", full.Media)
 		}
@@ -208,7 +210,7 @@ func TestAdminCatalogIntegration(t *testing.T) {
 	t.Run("files", func(t *testing.T) {
 		rec := a.upload("/api/admin/products/"+p.ID+"/files", c, "../Neon Pack.ZIP", zip, nil)
 		a.expect(rec, 201, "upload file")
-		f := decode[AdminFile](t, rec)
+		f := decode[admin.File](t, rec)
 		sum := sha256.Sum256(zip)
 		if f.FileExtension != "zip" || f.MimeType != "application/zip" || f.AccessLevel != "PURCHASE_REQUIRED" ||
 			f.ChecksumSHA256 == nil || *f.ChecksumSHA256 != hex.EncodeToString(sum[:]) ||
@@ -230,15 +232,15 @@ func TestAdminCatalogIntegration(t *testing.T) {
 	})
 
 	t.Run("publish", func(t *testing.T) {
-		u := decode[AdminProduct](t, a.do("POST", "/api/admin/products/"+p.ID+"/status", `{"status":"published"}`, c))
+		u := decode[admin.Product](t, a.do("POST", "/api/admin/products/"+p.ID+"/status", `{"status":"published"}`, c))
 		if u.Status != "PUBLISHED" || u.PublishedAt == nil {
 			t.Fatalf("published = %+v", u)
 		}
-		pub := get[ProductDetail](t, a.h, "/api/products/neon-grid-pack", 200)
+		pub := get[catalog.ProductDetail](t, a.h, "/api/products/neon-grid-pack", 200)
 		if pub.StockAvailable != 5 || len(pub.Media) != 1 || pub.Media[0].URL == nil {
 			t.Fatalf("public product = %+v", pub)
 		}
-		list := get[ProductList](t, a.h, "/api/products?q=neon", 200)
+		list := get[catalog.ProductList](t, a.h, "/api/products?q=neon", 200)
 		if list.Total != 1 || list.Items[0].PrimaryImage == nil || list.Items[0].PrimaryImage.URL == nil {
 			t.Fatalf("public list = %+v", list)
 		}
@@ -248,7 +250,7 @@ func TestAdminCatalogIntegration(t *testing.T) {
 	})
 
 	t.Run("inventory", func(t *testing.T) {
-		u := decode[AdminProduct](t, a.do("PUT", "/api/admin/products/"+p.ID+"/inventory", `{"stock_total":3}`, c))
+		u := decode[admin.Product](t, a.do("PUT", "/api/admin/products/"+p.ID+"/inventory", `{"stock_total":3}`, c))
 		if u.Stock.Total != 3 || u.Stock.Available != 3 {
 			t.Fatalf("stock = %+v", u.Stock)
 		}
@@ -259,23 +261,23 @@ func TestAdminCatalogIntegration(t *testing.T) {
 		a.expect(a.do("PUT", "/api/admin/products/"+p.ID+"/inventory", `{"stock_total":2}`, c), 409, "below reserved+sold")
 		a.expect(a.do("PUT", "/api/admin/products/"+p.ID+"/inventory", `{"stock_total":-1}`, c), 400, "negative")
 		a.expect(a.do("PUT", "/api/admin/products/"+p.ID+"/inventory", `{}`, c), 400, "missing")
-		u = decode[AdminProduct](t, a.do("PUT", "/api/admin/products/"+p.ID+"/inventory", `{"stock_total":10}`, c))
+		u = decode[admin.Product](t, a.do("PUT", "/api/admin/products/"+p.ID+"/inventory", `{"stock_total":10}`, c))
 		if u.Stock.Available != 7 {
 			t.Fatalf("stock = %+v", u.Stock)
 		}
 	})
 
 	t.Run("archive and delete", func(t *testing.T) {
-		u := decode[AdminProduct](t, a.do("POST", "/api/admin/products/"+p.ID+"/status", `{"status":"ARCHIVED"}`, c))
+		u := decode[admin.Product](t, a.do("POST", "/api/admin/products/"+p.ID+"/status", `{"status":"ARCHIVED"}`, c))
 		a.expect(a.do("GET", "/api/products/neon-grid-pack", "", ""), 404, "archived is not public")
 		firstPublished := *u.PublishedAt
 
-		u = decode[AdminProduct](t, a.do("POST", "/api/admin/products/"+p.ID+"/status", `{"status":"PUBLISHED"}`, c))
+		u = decode[admin.Product](t, a.do("POST", "/api/admin/products/"+p.ID+"/status", `{"status":"PUBLISHED"}`, c))
 		if !u.PublishedAt.Equal(firstPublished) {
 			t.Fatalf("published_at moved on re-publish: %v -> %v", firstPublished, u.PublishedAt)
 		}
 		list := decode[struct {
-			Items []AdminProductSummary
+			Items []admin.ProductSummary
 			Total int64
 		}](t, a.do("GET", "/api/admin/products?status=published&q=deluxe", "", c))
 		if list.Total != 1 || list.Items[0].ID != p.ID {
@@ -284,7 +286,7 @@ func TestAdminCatalogIntegration(t *testing.T) {
 		a.expect(a.do("GET", "/api/admin/products?status=SOLD", "", c), 400, "bad status filter")
 
 		a.do("POST", "/api/admin/products/"+p.ID+"/status", `{"status":"DRAFT"}`, c)
-		full := decode[AdminProduct](t, a.do("GET", "/api/admin/products/"+p.ID, "", c))
+		full := decode[admin.Product](t, a.do("GET", "/api/admin/products/"+p.ID, "", c))
 		a.expect(a.do("DELETE", "/api/admin/products/"+p.ID, "", c), 204, "delete draft")
 		a.expect(a.do("GET", "/api/admin/products/"+p.ID, "", c), 404, "deleted")
 		a.expect(a.do("GET", *full.Media[0].URL, "", ""), 404, "media file removed from storage")
