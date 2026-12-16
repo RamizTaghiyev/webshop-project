@@ -19,7 +19,7 @@ import (
 	"github.com/RamizTaghiyev/webshop-project/backend/internal/storage"
 )
 
-// Seed products (db/seed/dev.sql), all USD.
+// Seed products (db/seed/dev.sql), all USD, each with a SKU.
 const (
 	seedTree    = "e0000000-0000-4000-8000-000000000001" // 1200, 25 total, 3 sold
 	seedShip    = "e0000000-0000-4000-8000-000000000002" // 3900, 10 total, 2 reserved, 5 sold
@@ -30,7 +30,6 @@ const (
 	seedProd6   = "e0000000-0000-4000-8000-000000000006"
 	seedProd8   = "e0000000-0000-4000-8000-000000000008"
 	checkoutURL = "/api/checkout"
-	webhookURL  = "/api/stripe/webhook"
 )
 
 func newCheckoutServer(t *testing.T, conn *sql.DB, pay payments.Provider) *api.Server {
@@ -82,17 +81,31 @@ func TestCheckoutIntegration(t *testing.T) {
 		a.expect(rec, 201, "checkout")
 		return decode[checkout.Response](t, rec)
 	}
-	hook := func(ev payments.Event, sig string) {
+	// providerID is the Xsolla (fake) order id saved for one of our orders.
+	providerID := func(orderID string) string {
 		t.Helper()
-		b, _ := json.Marshal(ev)
-		a.expect(a.do("POST", webhookURL, string(b), "", "Stripe-Signature", sig), 200, "webhook")
+		o, err := q.GetOrder(ctx, orderID)
+		if err != nil || !o.PaymentOrderID.Valid {
+			t.Fatalf("order %s: payment order id %+v, err %v", orderID, o.PaymentOrderID, err)
+		}
+		return o.PaymentOrderID.String
 	}
-	session := func(orderID string) string { return "cs_fake_" + orderID }
+	poll := func() {
+		t.Helper()
+		if failed, err := srv.PollOrders(ctx, time.Now()); err != nil || failed != 0 {
+			t.Fatalf("poll: %d failed, err %v", failed, err)
+		}
+	}
+	expectStatus := func(orderID, want string) {
+		t.Helper()
+		if st := orderStatus(t, conn, orderID); st != want {
+			t.Fatalf("order %s = %s, want %s", orderID, st, want)
+		}
+	}
 
 	t.Run("not configured", func(t *testing.T) {
 		h := authHarness{t: t, conn: conn, h: newTestHandler(t, conn)}
 		h.expect(h.do("POST", checkoutURL, checkoutBody("buyer@example.com", seedTree), ""), 503, "checkout")
-		h.expect(h.do("POST", webhookURL, `{}`, ""), 503, "webhook")
 	})
 
 	t.Run("validation", func(t *testing.T) {
@@ -122,6 +135,14 @@ func TestCheckoutIntegration(t *testing.T) {
 			t.Fatal(err)
 		}
 		a.expect(a.do("POST", checkoutURL, checkoutBody("buyer@example.com", seedTree, seedProd8), ""), 400, "mixed currency")
+		if _, err := conn.Exec("UPDATE products SET currency = 'USD', sku = NULL WHERE id = ?", seedProd8); err != nil {
+			t.Fatal(err)
+		}
+		rec = a.do("POST", checkoutURL, checkoutBody("buyer@example.com", seedProd8), "")
+		a.expect(rec, 409, "no SKU")
+		if !strings.Contains(rec.Body.String(), "not purchasable") {
+			t.Fatalf("no-SKU message: %s", rec.Body)
+		}
 		// None of the refused checkouts held stock or left an order.
 		if s := stockOf(t, conn, seedTree); s != (stock{0, 3}) {
 			t.Fatalf("tree stock after refusals = %+v", s)
@@ -137,7 +158,7 @@ func TestCheckoutIntegration(t *testing.T) {
 	t.Run("checkout reserves stock", func(t *testing.T) {
 		before := time.Now()
 		paid = buy(seedShip, seedTree, seedTree) // duplicate id → one copy
-		if paid.CheckoutURL != "https://checkout.example/"+paid.OrderID {
+		if paid.CheckoutURL != "https://pay.example/"+paid.OrderID {
 			t.Fatalf("response = %+v", paid)
 		}
 		if d := paid.ExpiresAt.Sub(before); d < checkout.HoldDuration-time.Minute || d > checkout.HoldDuration+time.Minute {
@@ -145,8 +166,8 @@ func TestCheckoutIntegration(t *testing.T) {
 		}
 		req := fake.Sessions[len(fake.Sessions)-1]
 		if req.OrderID != paid.OrderID || req.Email != "buyer@example.com" || req.Currency != "USD" ||
-			len(req.Items) != 2 || req.Items[0].ProductID != seedShip || req.Items[1].PriceMinor != 1200 ||
-			!req.ExpiresAt.Equal(paid.ExpiresAt) {
+			len(req.Items) != 2 || req.Items[0].SKU != "MDL-SHIP-01" || req.Items[1].SKU != "MDL-TREE-01" ||
+			req.Items[1].PriceMinor != 1200 {
 			t.Fatalf("session request = %+v", req)
 		}
 		if s := stockOf(t, conn, seedTree); s != (stock{1, 3}) {
@@ -160,7 +181,7 @@ func TestCheckoutIntegration(t *testing.T) {
 			t.Fatal(err)
 		}
 		if o.Status != "PENDING" || o.TotalMinor != 5100 || o.Currency != "USD" ||
-			o.StripeSessionID.String != session(paid.OrderID) || o.PaidAt.Valid {
+			o.PaymentOrderID.String != payments.FakeOrderID(1) || o.PaidAt.Valid {
 			t.Fatalf("order = %+v", o)
 		}
 		items, _ := q.ListOrderItems(ctx, paid.OrderID)
@@ -169,25 +190,29 @@ func TestCheckoutIntegration(t *testing.T) {
 		}
 	})
 
-	t.Run("webhook signature and ignored events", func(t *testing.T) {
-		b, _ := json.Marshal(payments.Event{Kind: payments.EventPaid, OrderID: paid.OrderID})
-		a.expect(a.do("POST", webhookURL, string(b), "", "Stripe-Signature", "forged"), 400, "bad signature")
-		hook(payments.Event{Kind: payments.EventIgnored}, payments.FakeSignature)
-		hook(payments.Event{Kind: payments.EventPaid, OrderID: "unknown-order"}, payments.FakeSignature)
-		hook(payments.Event{Kind: payments.EventPaid, OrderID: paid.OrderID, SessionID: "cs_other"}, payments.FakeSignature)
-		hook(payments.Event{Kind: payments.EventPending, OrderID: paid.OrderID}, payments.FakeSignature)
-		if st := orderStatus(t, conn, paid.OrderID); st != "PENDING" {
-			t.Fatalf("status = %s after ignored events", st)
+	t.Run("order status endpoint", func(t *testing.T) {
+		rec := a.do("GET", "/api/orders/"+paid.OrderID, "", "")
+		a.expect(rec, 200, "get order")
+		o := decode[checkout.Order](t, rec)
+		if o.Status != "PENDING" || o.TotalMinor != 5100 || len(o.Items) != 2 || o.PaidAt != nil {
+			t.Fatalf("order = %+v", o)
 		}
+		if strings.Contains(rec.Body.String(), "buyer@example.com") {
+			t.Fatal("order status shows the email")
+		}
+		a.expect(a.do("GET", "/api/orders/unknown", "", ""), 404, "unknown order")
 	})
 
-	t.Run("paid webhook sells the stock, once", func(t *testing.T) {
-		ev := payments.Event{Kind: payments.EventPaid, OrderID: paid.OrderID, SessionID: session(paid.OrderID)}
-		hook(ev, payments.FakeSignature)
-		hook(ev, payments.FakeSignature) // Stripe may deliver twice
-		hook(payments.Event{Kind: payments.EventExpired, OrderID: paid.OrderID}, payments.FakeSignature)
+	t.Run("payment found by polling sells the stock, once", func(t *testing.T) {
+		poll() // still "new": nothing changes
+		expectStatus(paid.OrderID, "PENDING")
+		fake.SetStatus(providerID(paid.OrderID), payments.StatusPaid)
+		poll()
+		poll() // a second look changes nothing
+		fake.SetStatus(providerID(paid.OrderID), payments.StatusDone)
+		poll()
 		o, _ := q.GetOrder(ctx, paid.OrderID)
-		if o.Status != "PAID" || !o.PaidAt.Valid {
+		if o.Status != "PAID" || !o.PaidAt.Valid || o.ProviderStatus.String != "done" {
 			t.Fatalf("order = %+v", o)
 		}
 		if s := stockOf(t, conn, seedTree); s != (stock{0, 4}) {
@@ -198,19 +223,84 @@ func TestCheckoutIntegration(t *testing.T) {
 		}
 	})
 
-	t.Run("expired webhook releases the stock", func(t *testing.T) {
+	t.Run("success page sees the payment at once", func(t *testing.T) {
+		c := buy(seedTree)
+		fake.SetStatus(providerID(c.OrderID), payments.StatusPaid)
+		o := decode[checkout.Order](t, a.do("GET", "/api/orders/"+c.OrderID, "", ""))
+		if o.Status != "PAID" || o.PaidAt == nil {
+			t.Fatalf("order = %+v", o)
+		}
+		if s := stockOf(t, conn, seedTree); s != (stock{0, 5}) {
+			t.Fatalf("tree stock = %+v", s)
+		}
+	})
+
+	t.Run("cancelled releases the stock; a late payment sells it again", func(t *testing.T) {
 		c := buy(seedProd4)
 		if s := stockOf(t, conn, seedProd4); s != (stock{1, 0}) {
 			t.Fatalf("stock = %+v", s)
 		}
-		hook(payments.Event{Kind: payments.EventExpired, OrderID: c.OrderID, SessionID: session(c.OrderID)}, payments.FakeSignature)
-		// A late "paid" for an expired order changes nothing (it's logged for a refund).
-		hook(payments.Event{Kind: payments.EventPaid, OrderID: c.OrderID, SessionID: session(c.OrderID)}, payments.FakeSignature)
-		if st := orderStatus(t, conn, c.OrderID); st != "EXPIRED" {
-			t.Fatalf("status = %s", st)
-		}
+		fake.SetStatus(providerID(c.OrderID), payments.StatusCanceled)
+		poll()
+		expectStatus(c.OrderID, "EXPIRED")
 		if s := stockOf(t, conn, seedProd4); s != (stock{0, 0}) {
+			t.Fatalf("stock after cancel = %+v", s)
+		}
+		fake.SetStatus(providerID(c.OrderID), payments.StatusPaid)
+		poll()
+		expectStatus(c.OrderID, "PAID")
+		if s := stockOf(t, conn, seedProd4); s != (stock{0, 1}) {
+			t.Fatalf("stock after late payment = %+v", s)
+		}
+	})
+
+	t.Run("late payment for a sold-out product changes nothing", func(t *testing.T) {
+		if _, err := conn.Exec("UPDATE product_inventory SET stock_total = stock_reserved + stock_sold + 1 WHERE product_id = ?", seedProd7); err != nil {
+			t.Fatal(err)
+		}
+		first := buy(seedProd7)
+		fake.SetStatus(providerID(first.OrderID), payments.StatusExpired)
+		poll()
+		expectStatus(first.OrderID, "EXPIRED")
+		second := buy(seedProd7) // takes the copy the first buyer lost
+		fake.SetStatus(providerID(first.OrderID), payments.StatusPaid)
+		poll() // logged as a WARNING for a manual refund
+		expectStatus(first.OrderID, "EXPIRED")
+		if s := stockOf(t, conn, seedProd7); s != (stock{1, 0}) {
 			t.Fatalf("stock = %+v", s)
+		}
+		fake.SetStatus(providerID(second.OrderID), payments.StatusCanceled)
+		poll()
+		if s := stockOf(t, conn, seedProd7); s != (stock{0, 0}) {
+			t.Fatalf("stock after cleanup = %+v", s)
+		}
+	})
+
+	t.Run("refund marks a paid order REFUNDED", func(t *testing.T) {
+		fake.SetStatus(providerID(paid.OrderID), payments.StatusCanceled)
+		poll()
+		expectStatus(paid.OrderID, "REFUNDED")
+		if s := stockOf(t, conn, seedTree); s != (stock{0, 5}) { // copies stay sold
+			t.Fatalf("tree stock = %+v", s)
+		}
+	})
+
+	failedOrders := func(productID string) int {
+		var n int
+		conn.QueryRow(`SELECT COUNT(*) FROM orders o JOIN order_items i ON i.order_id = o.id
+			WHERE i.product_id = ? AND o.status <> 'EXPIRED'`, productID).Scan(&n)
+		return n
+	}
+
+	t.Run("price mismatch refuses the order", func(t *testing.T) {
+		fake.PriceDelta = 1
+		defer func() { fake.PriceDelta = 0 }()
+		a.expect(a.do("POST", checkoutURL, checkoutBody("buyer@example.com", seedProd6), ""), 409, "checkout")
+		if s := stockOf(t, conn, seedProd6); s != (stock{0, 12}) {
+			t.Fatalf("stock = %+v", s)
+		}
+		if n := failedOrders(seedProd6); n != 0 {
+			t.Fatalf("%d live orders after the refusal", n)
 		}
 	})
 
@@ -221,10 +311,8 @@ func TestCheckoutIntegration(t *testing.T) {
 		if s := stockOf(t, conn, seedProd6); s != (stock{0, 12}) {
 			t.Fatalf("stock = %+v", s)
 		}
-		var st string
-		conn.QueryRow("SELECT status FROM orders WHERE id = (SELECT order_id FROM order_items WHERE product_id = ?)", seedProd6).Scan(&st)
-		if st != "EXPIRED" {
-			t.Fatalf("failed order status = %q", st)
+		if n := failedOrders(seedProd6); n != 0 {
+			t.Fatalf("%d live orders after the failure", n)
 		}
 	})
 
@@ -257,27 +345,29 @@ func TestCheckoutIntegration(t *testing.T) {
 		}
 	})
 
-	t.Run("sweeper releases stale orders only", func(t *testing.T) {
-		stale, grace, fresh := buy(seedProd4), buy(seedProd4), buy(seedProd4)
+	t.Run("sweeper releases stale orders, but a payment wins", func(t *testing.T) {
+		stale, stalePaid, grace, fresh := buy(seedProd4), buy(seedProd4), buy(seedProd4), buy(seedProd4)
 		now := time.Now()
 		for id, at := range map[string]time.Time{
-			stale.OrderID: now.Add(-checkout.SweepGrace - time.Minute), // hold ended 6 min ago
-			grace.OrderID: now.Add(-time.Minute),                       // ended, but within the grace period
+			stale.OrderID:     now.Add(-checkout.SweepGrace - time.Minute), // hold ended 6 min ago
+			stalePaid.OrderID: now.Add(-checkout.SweepGrace - time.Minute),
+			grace.OrderID:     now.Add(-time.Minute), // ended, but within the grace period
 		} {
 			if _, err := conn.Exec("UPDATE orders SET expires_at = ? WHERE id = ?", at.UTC(), id); err != nil {
 				t.Fatal(err)
 			}
 		}
+		fake.SetStatus(providerID(stalePaid.OrderID), payments.StatusPaid)
 		n, err := srv.SweepExpiredOrders(ctx, now)
 		if err != nil || n != 1 {
 			t.Fatalf("swept %d, err %v; want 1", n, err)
 		}
-		for id, want := range map[string]string{stale.OrderID: "EXPIRED", grace.OrderID: "PENDING", fresh.OrderID: "PENDING"} {
-			if st := orderStatus(t, conn, id); st != want {
-				t.Fatalf("order %s = %s, want %s", id, st, want)
-			}
+		for id, want := range map[string]string{
+			stale.OrderID: "EXPIRED", stalePaid.OrderID: "PAID", grace.OrderID: "PENDING", fresh.OrderID: "PENDING",
+		} {
+			expectStatus(id, want)
 		}
-		if s := stockOf(t, conn, seedProd4); s != (stock{2, 0}) {
+		if s := stockOf(t, conn, seedProd4); s != (stock{2, 2}) {
 			t.Fatalf("stock = %+v", s)
 		}
 		if n, _ := srv.SweepExpiredOrders(ctx, now); n != 0 {

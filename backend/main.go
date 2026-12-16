@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -45,16 +46,21 @@ func main() {
 		log.Fatalf("storage: %v", err)
 	}
 
-	// Payments are optional in development: without a key, checkout answers 503.
+	// Payments: Xsolla Pay Station, by default on Xsolla's public demo project
+	// (no credentials). XSOLLA_PROJECT_ID= (empty) turns checkout off.
 	var pay payments.Provider
-	if cfg.Stripe.SecretKey != "" {
-		pay = payments.NewStripe(cfg.Stripe.SecretKey, cfg.Stripe.WebhookSecret, cfg.Stripe.PublicBaseURL)
+	if x := cfg.Xsolla; x.ProjectID != "" {
+		pay = payments.NewXsolla(payments.XsollaConfig{
+			ProjectID: x.ProjectID, Sandbox: x.Sandbox, APIURL: x.APIURL,
+			ReturnURL: strings.TrimRight(x.PublicBaseURL, "/") + "/checkout/success?order_id={order_id}",
+		})
+		log.Printf("payments: xsolla project %s (sandbox %v)", x.ProjectID, x.Sandbox)
 	} else {
-		log.Println("payments: STRIPE_SECRET_KEY not set; checkout is disabled")
+		log.Println("payments: XSOLLA_PROJECT_ID is empty; checkout is disabled")
 	}
 	apiServer := api.NewServer(conn, cfg, store, pay)
 
-	// The sweeper releases stock held by checkouts that were never paid.
+	// The sweeper polls Xsolla for payments and releases stock held by checkouts that were never paid.
 	sweepCtx, stopSweeper := context.WithCancel(context.Background())
 	defer stopSweeper()
 	go apiServer.RunSweeper(sweepCtx, time.Minute)

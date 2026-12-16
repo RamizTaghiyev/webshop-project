@@ -2,41 +2,77 @@ package payments
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
+	"strconv"
 	"sync"
 )
 
-// Fake is an in-memory Provider for tests. Webhook bodies are plain JSON
-// (an Event), and the signature header must equal FakeSignature.
+// Fake is an in-memory Provider for tests.
 type Fake struct {
 	mu       sync.Mutex
 	Sessions []SessionRequest // every CreateSession call, in order
-	// Fail makes CreateSession return an error (simulates Stripe being down).
+	// Fail makes CreateSession and OrderStatus return an error (provider down).
 	Fail bool
+	// PriceDelta is added to the total CreateSession reports (simulates a changed catalog).
+	PriceDelta int64
+	// Items is what Catalog returns.
+	Items []CatalogItem
+	// statuses by provider order id; orders start as StatusNew.
+	statuses map[string]OrderStatus
 }
 
-// FakeSignature is the only signature header Fake accepts.
-const FakeSignature = "fake-signature"
+var errFakeDown = errors.New("fake: provider unavailable")
+
+// FakeOrderID is the provider order id Fake gives the n-th session (from 1).
+func FakeOrderID(n int) string { return "fake-" + strconv.Itoa(n) }
 
 func (f *Fake) CreateSession(_ context.Context, req SessionRequest) (Session, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.Fail {
-		return Session{}, errors.New("fake: provider unavailable")
+		return Session{}, errFakeDown
 	}
 	f.Sessions = append(f.Sessions, req)
-	return Session{ID: "cs_fake_" + req.OrderID, URL: "https://checkout.example/" + req.OrderID}, nil
+	id := FakeOrderID(len(f.Sessions))
+	if f.statuses == nil {
+		f.statuses = map[string]OrderStatus{}
+	}
+	f.statuses[id] = StatusNew
+	var total int64
+	for _, it := range req.Items {
+		total += it.PriceMinor
+	}
+	return Session{ProviderOrderID: id, URL: "https://pay.example/" + req.OrderID, TotalMinor: total + f.PriceDelta, Currency: req.Currency}, nil
 }
 
-func (f *Fake) ParseWebhook(body []byte, signatureHeader string) (Event, error) {
-	if signatureHeader != FakeSignature {
-		return Event{}, ErrBadSignature
+// SetStatus changes what OrderStatus reports for a provider order id.
+func (f *Fake) SetStatus(providerOrderID string, s OrderStatus) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.statuses == nil {
+		f.statuses = map[string]OrderStatus{}
 	}
-	var ev Event
-	if err := json.Unmarshal(body, &ev); err != nil {
-		return Event{}, fmt.Errorf("fake: decode event: %w", err)
+	f.statuses[providerOrderID] = s
+}
+
+func (f *Fake) OrderStatus(_ context.Context, _, providerOrderID string) (OrderStatus, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.Fail {
+		return "", errFakeDown
 	}
-	return ev, nil
+	s, ok := f.statuses[providerOrderID]
+	if !ok {
+		return "", ErrUnknownOrder
+	}
+	return s, nil
+}
+
+func (f *Fake) Catalog(context.Context) ([]CatalogItem, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.Fail {
+		return nil, errFakeDown
+	}
+	return append([]CatalogItem(nil), f.Items...), nil
 }

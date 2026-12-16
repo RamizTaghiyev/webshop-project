@@ -100,6 +100,18 @@ LEFT JOIN product_inventory i ON i.product_id = p.id
 WHERE p.id = ?;
 
 -- GetProductForUpdate locks the product row for the rest of the transaction.
+-- name: GetProductIDBySKU :one
+SELECT id FROM products WHERE sku = ?;
+
+-- UpdateProductFromXsolla refreshes what the Xsolla catalog owns: name, texts, price.
+-- name: UpdateProductFromXsolla :exec
+UPDATE products
+SET name = ?, short_description = ?, description = ?, price_minor = ?, currency = ?
+WHERE id = ?;
+
+-- name: GetProductTypeBySlug :one
+SELECT * FROM product_types WHERE slug = ?;
+
 -- name: GetProductForUpdate :one
 SELECT * FROM products WHERE id = ? FOR UPDATE;
 

@@ -63,7 +63,7 @@ func (q *Queries) CreateOrderItem(ctx context.Context, arg CreateOrderItemParams
 }
 
 const getOrder = `-- name: GetOrder :one
-SELECT id, email, status, total_minor, currency, stripe_session_id, expires_at, paid_at, created_at, updated_at FROM orders WHERE id = ?
+SELECT id, email, status, total_minor, currency, payment_order_id, expires_at, paid_at, created_at, updated_at, provider_status FROM orders WHERE id = ?
 `
 
 func (q *Queries) GetOrder(ctx context.Context, id string) (Order, error) {
@@ -75,17 +75,18 @@ func (q *Queries) GetOrder(ctx context.Context, id string) (Order, error) {
 		&i.Status,
 		&i.TotalMinor,
 		&i.Currency,
-		&i.StripeSessionID,
+		&i.PaymentOrderID,
 		&i.ExpiresAt,
 		&i.PaidAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ProviderStatus,
 	)
 	return i, err
 }
 
 const getOrderForUpdate = `-- name: GetOrderForUpdate :one
-SELECT id, email, status, total_minor, currency, stripe_session_id, expires_at, paid_at, created_at, updated_at FROM orders WHERE id = ? FOR UPDATE
+SELECT id, email, status, total_minor, currency, payment_order_id, expires_at, paid_at, created_at, updated_at, provider_status FROM orders WHERE id = ? FOR UPDATE
 `
 
 func (q *Queries) GetOrderForUpdate(ctx context.Context, id string) (Order, error) {
@@ -97,11 +98,12 @@ func (q *Queries) GetOrderForUpdate(ctx context.Context, id string) (Order, erro
 		&i.Status,
 		&i.TotalMinor,
 		&i.Currency,
-		&i.StripeSessionID,
+		&i.PaymentOrderID,
 		&i.ExpiresAt,
 		&i.PaidAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ProviderStatus,
 	)
 	return i, err
 }
@@ -127,6 +129,56 @@ func (q *Queries) ListOrderItems(ctx context.Context, orderID string) ([]OrderIt
 			&i.UnitPriceMinor,
 			&i.Currency,
 			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOrdersToPoll = `-- name: ListOrdersToPoll :many
+SELECT id, email, status, total_minor, currency, payment_order_id, expires_at, paid_at, created_at, updated_at, provider_status FROM orders
+WHERE payment_order_id IS NOT NULL
+  AND (status = 'PENDING' OR (status IN ('EXPIRED', 'PAID') AND expires_at > ?))
+ORDER BY expires_at
+LIMIT ?
+`
+
+type ListOrdersToPollParams struct {
+	Since time.Time
+	Limit int32
+}
+
+// ListOrdersToPoll returns orders whose payment Xsolla may still report:
+// PENDING ones, and EXPIRED or PAID ones from the last day (late payments, refunds).
+func (q *Queries) ListOrdersToPoll(ctx context.Context, arg ListOrdersToPollParams) ([]Order, error) {
+	rows, err := q.db.QueryContext(ctx, listOrdersToPoll, arg.Since, arg.Limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Order
+	for rows.Next() {
+		var i Order
+		if err := rows.Scan(
+			&i.ID,
+			&i.Email,
+			&i.Status,
+			&i.TotalMinor,
+			&i.Currency,
+			&i.PaymentOrderID,
+			&i.ExpiresAt,
+			&i.PaidAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.ProviderStatus,
 		); err != nil {
 			return nil, err
 		}
@@ -179,7 +231,7 @@ func (q *Queries) ListStalePendingOrders(ctx context.Context, arg ListStalePendi
 
 const lockProductsForCheckout = `-- name: LockProductsForCheckout :many
 
-SELECT p.id, p.name, p.status, p.price_minor, p.currency,
+SELECT p.id, p.sku, p.name, p.status, p.price_minor, p.currency,
        COALESCE(i.stock_available, 0) AS stock_available
 FROM products p
 LEFT JOIN product_inventory i ON i.product_id = p.id
@@ -190,6 +242,7 @@ FOR UPDATE
 
 type LockProductsForCheckoutRow struct {
 	ID             string
+	Sku            sql.NullString
 	Name           string
 	Status         string
 	PriceMinor     int64
@@ -222,6 +275,7 @@ func (q *Queries) LockProductsForCheckout(ctx context.Context, ids []string) ([]
 		var i LockProductsForCheckoutRow
 		if err := rows.Scan(
 			&i.ID,
+			&i.Sku,
 			&i.Name,
 			&i.Status,
 			&i.PriceMinor,
@@ -239,6 +293,21 @@ func (q *Queries) LockProductsForCheckout(ctx context.Context, ids []string) ([]
 		return nil, err
 	}
 	return items, nil
+}
+
+const markExpiredOrderPaid = `-- name: MarkExpiredOrderPaid :execrows
+UPDATE orders SET status = 'PAID', paid_at = CURRENT_TIMESTAMP
+WHERE id = ? AND status = 'EXPIRED'
+`
+
+// MarkExpiredOrderPaid records a payment that arrived after the hold ended,
+// once its copies were sold again (see SellAvailableStock).
+func (q *Queries) MarkExpiredOrderPaid(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, markExpiredOrderPaid, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const markOrderExpired = `-- name: MarkOrderExpired :execrows
@@ -263,6 +332,20 @@ WHERE id = ? AND status = 'PENDING'
 // webhook or a race with the sweeper changes nothing the second time.
 func (q *Queries) MarkOrderPaid(ctx context.Context, id string) (int64, error) {
 	result, err := q.db.ExecContext(ctx, markOrderPaid, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const markOrderRefunded = `-- name: MarkOrderRefunded :execrows
+UPDATE orders SET status = 'REFUNDED'
+WHERE id = ? AND status = 'PAID'
+`
+
+// MarkOrderRefunded: Xsolla cancelled (refunded) a paid order.
+func (q *Queries) MarkOrderRefunded(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, markOrderRefunded, id)
 	if err != nil {
 		return 0, err
 	}
@@ -298,6 +381,22 @@ func (q *Queries) ReserveStock(ctx context.Context, productID string) (int64, er
 	return result.RowsAffected()
 }
 
+const sellAvailableStock = `-- name: SellAvailableStock :execrows
+UPDATE product_inventory
+SET stock_sold = stock_sold + 1
+WHERE product_id = ? AND stock_total - stock_reserved - stock_sold >= 1
+`
+
+// SellAvailableStock sells one copy straight from available stock (late payment
+// for an expired order); it changes nothing (0 rows) if none is left.
+func (q *Queries) SellAvailableStock(ctx context.Context, productID string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, sellAvailableStock, productID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const sellReservedStock = `-- name: SellReservedStock :execrows
 UPDATE product_inventory
 SET stock_reserved = stock_reserved - 1, stock_sold = stock_sold + 1
@@ -312,16 +411,30 @@ func (q *Queries) SellReservedStock(ctx context.Context, productID string) (int6
 	return result.RowsAffected()
 }
 
-const setOrderStripeSession = `-- name: SetOrderStripeSession :exec
-UPDATE orders SET stripe_session_id = ? WHERE id = ?
+const setOrderPaymentOrder = `-- name: SetOrderPaymentOrder :exec
+UPDATE orders SET payment_order_id = ? WHERE id = ?
 `
 
-type SetOrderStripeSessionParams struct {
-	StripeSessionID sql.NullString
-	ID              string
+type SetOrderPaymentOrderParams struct {
+	PaymentOrderID sql.NullString
+	ID             string
 }
 
-func (q *Queries) SetOrderStripeSession(ctx context.Context, arg SetOrderStripeSessionParams) error {
-	_, err := q.db.ExecContext(ctx, setOrderStripeSession, arg.StripeSessionID, arg.ID)
+func (q *Queries) SetOrderPaymentOrder(ctx context.Context, arg SetOrderPaymentOrderParams) error {
+	_, err := q.db.ExecContext(ctx, setOrderPaymentOrder, arg.PaymentOrderID, arg.ID)
+	return err
+}
+
+const setOrderProviderStatus = `-- name: SetOrderProviderStatus :exec
+UPDATE orders SET provider_status = ? WHERE id = ?
+`
+
+type SetOrderProviderStatusParams struct {
+	ProviderStatus sql.NullString
+	ID             string
+}
+
+func (q *Queries) SetOrderProviderStatus(ctx context.Context, arg SetOrderProviderStatusParams) error {
+	_, err := q.db.ExecContext(ctx, setOrderProviderStatus, arg.ProviderStatus, arg.ID)
 	return err
 }

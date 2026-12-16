@@ -1,7 +1,7 @@
 package checkout
 
 // Guest checkout: POST /api/checkout holds one copy of each product, creates a
-// PENDING order and returns the Stripe Checkout URL to send the buyer to.
+// PENDING order and returns the Xsolla Pay Station URL to send the buyer to.
 
 import (
 	"context"
@@ -18,13 +18,12 @@ import (
 )
 
 const (
-	// HoldDuration is how long stock stays reserved; the Stripe session expires at the same time.
-	// Stripe accepts 30 minutes to 24 hours.
+	// HoldDuration is how long stock stays reserved for an unpaid order.
 	HoldDuration = 30 * time.Minute
 	// MaxItems caps the products in one order.
 	MaxItems = 20
-	// stripeTimeout keeps the Stripe call inside the server's 15 s write timeout.
-	stripeTimeout = 10 * time.Second
+	// providerTimeout keeps the Xsolla calls inside the server's 15 s write timeout.
+	providerTimeout = 12 * time.Second
 )
 
 type checkoutRequest struct {
@@ -64,9 +63,11 @@ func (h *Handler) handleCheckout(w http.ResponseWriter, r *http.Request) {
 
 	ctx := r.Context()
 	orderID := auth.NewID()
-	// MySQL timestamps hold whole seconds; Stripe gets the same instant.
+	// MySQL timestamps hold whole seconds.
 	expiresAt := time.Now().UTC().Add(HoldDuration).Truncate(time.Second)
-	sreq := payments.SessionRequest{OrderID: orderID, Email: email, ExpiresAt: expiresAt}
+	sreq := payments.SessionRequest{OrderID: orderID, Email: email}
+	var products []db.LockProductsForCheckoutRow // same order as sreq.Items
+	var total int64
 
 	err = h.inTx(ctx, func(q *db.Queries) error {
 		rows, err := q.LockProductsForCheckout(ctx, ids)
@@ -77,7 +78,6 @@ func (h *Handler) handleCheckout(w http.ResponseWriter, r *http.Request) {
 		for _, row := range rows {
 			found[row.ID] = row
 		}
-		var total int64
 		for _, id := range ids { // the buyer's order, so messages name the first problem
 			p, ok := found[id]
 			if !ok || p.Status != db.ProductPublished {
@@ -88,19 +88,24 @@ func (h *Handler) handleCheckout(w http.ResponseWriter, r *http.Request) {
 			} else if p.Currency != sreq.Currency {
 				return httpx.NewError(http.StatusBadRequest, "all products in one order must use the same currency")
 			}
+			if !p.Sku.Valid || p.Sku.String == "" {
+				// Xsolla sells by SKU; products imported from its catalog have one.
+				return httpx.NewError(http.StatusConflict, "not purchasable yet: "+p.Name)
+			}
 			if p.StockAvailable < 1 {
 				return httpx.NewError(http.StatusConflict, "out of stock: "+p.Name)
 			}
 			total += p.PriceMinor
-			sreq.Items = append(sreq.Items, payments.Item{ProductID: p.ID, Name: p.Name, PriceMinor: p.PriceMinor})
+			products = append(products, p)
+			sreq.Items = append(sreq.Items, payments.Item{SKU: p.Sku.String, Name: p.Name, PriceMinor: p.PriceMinor})
 		}
-		for _, it := range sreq.Items {
-			n, err := q.ReserveStock(ctx, it.ProductID)
+		for _, p := range products {
+			n, err := q.ReserveStock(ctx, p.ID)
 			if err != nil {
 				return err
 			}
 			if n == 0 { // can't happen while the rows are locked, but never oversell
-				return httpx.NewError(http.StatusConflict, "out of stock: "+it.Name)
+				return httpx.NewError(http.StatusConflict, "out of stock: "+p.Name)
 			}
 		}
 		if err := q.CreateOrder(ctx, db.CreateOrderParams{
@@ -108,10 +113,10 @@ func (h *Handler) handleCheckout(w http.ResponseWriter, r *http.Request) {
 		}); err != nil {
 			return err
 		}
-		for _, it := range sreq.Items {
+		for _, p := range products {
 			if err := q.CreateOrderItem(ctx, db.CreateOrderItemParams{
-				ID: auth.NewID(), OrderID: orderID, ProductID: it.ProductID,
-				ProductName: it.Name, UnitPriceMinor: it.PriceMinor, Currency: sreq.Currency,
+				ID: auth.NewID(), OrderID: orderID, ProductID: p.ID,
+				ProductName: p.Name, UnitPriceMinor: p.PriceMinor, Currency: sreq.Currency,
 			}); err != nil {
 				return err
 			}
@@ -123,25 +128,36 @@ func (h *Handler) handleCheckout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The network call happens after commit, so no rows stay locked while Stripe answers.
+	// The network calls happen after commit, so no rows stay locked while Xsolla answers.
 	// Cleanup must finish even if the buyer disconnects, hence WithoutCancel.
 	bg := context.WithoutCancel(ctx)
-	sctx, cancel := context.WithTimeout(ctx, stripeTimeout)
+	fail := func(status int, msg, logMsg string) {
+		log.Printf("checkout %s: %s", orderID, logMsg)
+		if _, err := h.releaseOrder(bg, orderID); err != nil {
+			log.Printf("checkout %s: release: %v", orderID, err)
+		}
+		httpx.WriteError(w, status, msg)
+	}
+	sctx, cancel := context.WithTimeout(ctx, providerTimeout)
 	defer cancel()
 	sess, err := h.pay.CreateSession(sctx, sreq)
 	if err != nil {
-		log.Printf("checkout %s: %v", orderID, err)
-		if _, rerr := h.releaseOrder(bg, orderID); rerr != nil {
-			log.Printf("checkout %s: release after provider error: %v", orderID, rerr)
-		}
-		httpx.WriteError(w, http.StatusBadGateway, "the payment provider is unavailable; please try again")
+		fail(http.StatusBadGateway, "the payment provider is unavailable; please try again", err.Error())
 		return
 	}
-	// If saving the session id fails the order still works: webhooks carry the order id.
-	if err := h.q.SetOrderStripeSession(bg, db.SetOrderStripeSessionParams{
-		StripeSessionID: sql.NullString{String: sess.ID, Valid: true}, ID: orderID,
+	// The buyer must pay exactly what our order says (the Xsolla catalog may have
+	// changed since the last import).
+	if sess.TotalMinor != total || sess.Currency != sreq.Currency {
+		fail(http.StatusConflict, "prices changed at the payment provider; please try again later",
+			fmt.Sprintf("price mismatch: ours %d %s, Xsolla %d %s (re-import the catalog)", total, sreq.Currency, sess.TotalMinor, sess.Currency))
+		return
+	}
+	// Without the provider's order id the payment could never be found (no webhooks).
+	if err := h.q.SetOrderPaymentOrder(bg, db.SetOrderPaymentOrderParams{
+		PaymentOrderID: sql.NullString{String: sess.ProviderOrderID, Valid: true}, ID: orderID,
 	}); err != nil {
-		log.Printf("checkout %s: save session id %s: %v", orderID, sess.ID, err)
+		fail(http.StatusInternalServerError, "internal server error", "save payment order id: "+err.Error())
+		return
 	}
 	httpx.WriteJSON(w, http.StatusCreated, Response{OrderID: orderID, CheckoutURL: sess.URL, ExpiresAt: expiresAt})
 }

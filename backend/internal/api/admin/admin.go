@@ -11,6 +11,7 @@ import (
 
 	"github.com/RamizTaghiyev/webshop-project/backend/internal/config"
 	"github.com/RamizTaghiyev/webshop-project/backend/internal/db"
+	"github.com/RamizTaghiyev/webshop-project/backend/internal/payments"
 	"github.com/RamizTaghiyev/webshop-project/backend/internal/storage"
 )
 
@@ -20,10 +21,12 @@ type Handler struct {
 	auth  config.Auth
 	limit config.Storage
 	store *storage.Local
+	// pay is nil when payments aren't configured; the Xsolla import then answers 503.
+	pay payments.Provider
 }
 
-func New(conn *sql.DB, cfg config.Config, store *storage.Local) *Handler {
-	return &Handler{db: conn, q: db.New(conn), auth: cfg.Auth, limit: cfg.Storage, store: store}
+func New(conn *sql.DB, cfg config.Config, store *storage.Local, pay payments.Provider) *Handler {
+	return &Handler{db: conn, q: db.New(conn), auth: cfg.Auth, limit: cfg.Storage, store: store, pay: pay}
 }
 
 func (h *Handler) Register(mux *http.ServeMux) {
@@ -71,6 +74,9 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.Handle("PATCH /api/admin/files/{id}", a(h.handleUpdateFile))
 	mux.Handle("DELETE /api/admin/files/{id}", a(h.handleDeleteFile))
 	mux.Handle("GET /api/admin/files/{id}/download", a(h.handleDownloadFile))
+
+	// Products from the Xsolla catalog (xsolla.go):
+	mux.Handle("POST /api/admin/xsolla/import", a(h.handleXsollaImport))
 }
 
 // inTx runs fn in a transaction, committing if it returns nil.

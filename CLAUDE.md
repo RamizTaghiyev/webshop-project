@@ -1,22 +1,32 @@
 # CLAUDE.md
 
-A webshop for limited-stock digital products (portfolio / learning project). Guests buy without an account, pay through a hosted payment page, and get their files after paying. The backend is Go + MySQL. The frontend is a Vite + React + TS + Tailwind storefront that still runs on `frontend/src/mockData.ts`.
+A webshop for limited-stock digital products (portfolio / learning project). Guests buy without an account, pay through Xsolla Pay Station (sandbox, demo project), and get their files after paying. The backend is Go + MySQL. The frontend is a Vite + React + TS + Tailwind storefront that still runs on `frontend/src/mockData.ts`.
 
 - Roadmap, milestones and design decisions: `webshop-plan.md`. Tick items there when you finish them.
 - Endpoint reference and setup details: `README.md`.
 
-## Direction: Stripe is being replaced by Xsolla (Milestone 4b)
+## Payments: Xsolla Pay Station, demo mode (Milestone 4b)
 
-The code still has the Stripe integration from Milestone 4. It is being replaced; the full plan is in `webshop-plan.md` section 8. Until that lands:
+Stripe is gone. Payments go through Xsolla, against Xsolla's **public demo project `44056`** in **sandbox**: no account, no API key, and nothing is ever changed on Xsolla's side. The user asked for this setup; keep it credential-free unless they say otherwise. The details are in `webshop-plan.md` section 8.
 
-- Don't extend or fix the Stripe code (`internal/payments/stripe.go`, `STRIPE_*`) beyond what's needed to keep tests green. New payment work targets Xsolla.
-- **Our MySQL stays the source of truth** for products and stock. Xsolla doesn't enforce our per-product stock, so checkout keeps reserving copies locally (`stock_reserved`, 30-min hold, sweeper). Published products are *pushed* to the Xsolla Catalog as virtual items: `sku` = our product id, `price_minor` converted to major units, disabled (never deleted) when archived.
-- Checkout asks Xsolla for a payment token (`POST /v3/project/{project_id}/admin/payment/token`, Basic auth `project_id:api_key`, server-side only) and redirects to Pay Station (`https://sandbox-secure.xsolla.com/paystation4/?token=…` in sandbox). Guests have no account, so **our order id is the Xsolla user id**.
-- Webhook `POST /api/xsolla/webhook`: verify `Authorization: Signature sha1(raw_body + webhook_secret)` with a constant-time compare. Handle `user_validation` (204 only for a PENDING order whose hold is still running, else 400 `INVALID_USER`), `order_paid` (→ PAID) and `order_canceled` (PENDING → released, PAID → REFUNDED). Answer 5xx only for our own errors, since a 4xx on `order_paid` can auto-refund.
-- Xsolla ships no server-side Go SDK: write plain `net/http` behind `payments.Provider`, and keep `payments.Fake` in step so the tests stay offline.
-- Settings: `XSOLLA_PROJECT_ID`, `XSOLLA_API_KEY`, `XSOLLA_WEBHOOK_SECRET`, `XSOLLA_SANDBOX` (default true). They live in `.env`, never in code or chat.
-- Still unconfirmed and needing a sandbox check: the signature scheme for Pay Station projects, whether `settings.external_id` comes back in webhooks, and whether `limits.per_item` counts down per purchase. Late payment after a hold expired → try to sell again, else log a WARNING for a manual refund.
-- Later: the Xsolla AI Toolkit (Claude Code plugin `xsolla-ai-kit`, https://github.com/xsolla/xsolla-ai-kit) for reviewing the integration. Don't install it unless asked.
+- **Products come from Xsolla.** `POST /api/admin/xsolla/import` copies the demo catalog's real-money items into `products`:
+  - The Xsolla SKU goes into `products.sku`.
+  - New SKUs become DRAFT products (type `xsolla-items`, stock 0, image downloaded as the primary preview).
+  - Existing SKUs get Xsolla's name, texts and price.
+  - Stock, publishing, files, categories and tags stay ours. **MySQL is the source of truth for stock**, because Xsolla doesn't enforce it.
+- **Checkout** keeps our holds (`stock_reserved`, 30 min). It then calls Xsolla as a **guest** whose id is **our order id**:
+  1. `PUT /v2/project/44056/cart/fill`, then `POST …/payment/cart` with `sandbox: true` and header `x-unauthorized-id: <order id>`.
+  2. Xsolla returns a token and Xsolla's order id (saved as `orders.payment_order_id`).
+  3. We redirect to `https://sandbox-secure.xsolla.com/paystation4/?token=…`.
+
+  Products without a SKU can't be bought (409). If Xsolla's cart total differs from ours, the order is refused (409: re-import).
+- **No webhooks** (we don't own the project). `GET …/order/{id}` (same guest header) is **polled** by the sweeper every minute and by `GET /api/orders/{id}`.
+  - `orders.provider_status` stores the last status Xsolla reported, so each change is acted on once.
+  - paid/done → PAID. canceled/expired → EXPIRED (stock released). canceled after PAID → REFUNDED.
+  - Paid after EXPIRED → sell again if stock is left, else log a WARNING for a manual refund.
+- Code: `internal/payments/xsolla.go` is plain `net/http`; Xsolla has no server-side Go SDK. It sits behind `payments.Provider`. Keep `payments.Fake` in step: integration tests never touch the network. The unit tests (`xsolla_test.go`) run against an `httptest` server.
+- Settings: `XSOLLA_PROJECT_ID` (default `44056`; empty turns checkout off), `XSOLLA_SANDBOX` (default true), `XSOLLA_API_URL`, `PUBLIC_BASE_URL` (return URL `/checkout/success?order_id=…`).
+- **Later**, with the user's own Xsolla project: push our products to the Catalog with the admin API (Basic auth, API key), and receive signed webhooks (`Authorization: Signature sha1(body + secret)`, `user_validation` / `order_paid` / `order_canceled`) instead of polling. Not built yet. Also later: the Xsolla AI Toolkit (Claude Code plugin `xsolla-ai-kit`, https://github.com/xsolla/xsolla-ai-kit). Don't install it unless asked.
 
 ## Layout
 
@@ -26,13 +36,14 @@ backend/
   internal/api/server.go   wires the packages below into one mux + GET /api/health
   internal/api/catalog/    public storefront: product list/search, product page, types, categories, GET /api/media/...
   internal/api/admin/      /api/admin/*: login + session middleware (auth.go), admin accounts (admins.go),
-                           products, taxonomy, inventory, uploads; input.go has the PATCH helpers (opt[T], slugs)
-  internal/api/checkout/   POST /api/checkout, payment webhook (Stripe today, Xsolla soon), order finish/release + sweeper
+                           products, taxonomy, inventory, uploads, Xsolla catalog import (xsolla.go);
+                           input.go has the PATCH helpers (opt[T], slugs)
+  internal/api/checkout/   POST /api/checkout, GET /api/orders/{id}, Xsolla polling, order finish/release + sweeper
   internal/httpx/          shared HTTP plumbing: WriteJSON, DecodeJSON, Error/WriteErr, ParsePage, LogRequests
   internal/db/             sqlc output (*.sql.go, models.go, db.go: GENERATED, never edit) plus hand-written
                            tx.go (InTx), audit.go (Audit), errors.go (MySQL error numbers), status.go (enum constants)
   internal/auth/           bcrypt, session tokens, UUIDs, username/email validation
-  internal/payments/       Provider interface, Stripe implementation (to be replaced by Xsolla), Fake for tests
+  internal/payments/       Provider interface, Xsolla client (catalog, cart → Pay Station token, order status), Fake for tests
   internal/storage/        local-disk uploads (atomic writes, sha256), storage keys, MediaURL
   internal/config/         env vars → Config
   db/migrations/           golang-migrate files (sqlc also reads them as the schema)
@@ -75,6 +86,6 @@ cd frontend && npm run dev                 # :5173, proxies /api to :8080
 - **SQL:** all queries are in `db/queries` (sqlc, MySQL). Optional filters use `(sqlc.arg(x) = '' OR col = sqlc.arg(x))`; there is no dynamic SQL. Checkout locks rows `FOR UPDATE` in id order to avoid deadlocks.
 - **Schema changes:** add a new numbered migration `00000N_name.up.sql` + `.down.sql`, then run `sqlc generate`. Never edit a migration that has already been applied.
 - **Money and time:** money is `int64` minor units (`price_minor`) with a 3-letter upper-case currency. All times are UTC (the DSN forces the session time zone).
-- **Order state:** order changes only move PENDING orders (`MarkOrder*` / `closeOrder`), so duplicate webhooks and sweeper races are harmless. Keep that property.
+- **Order state:** every change locks the order row and only moves an order out of the expected status (`closeOrder`, `sellLate`, `MarkOrder*`), so concurrent polls and sweeper races are harmless. Keep that property.
 - **Tests:** a new endpoint gets coverage in `tests/integration` (black-box: only exported API, DTO types and SQL checks). Unit tests for unexported helpers sit next to the code.
 - **Secrets:** `.env` is gitignored; `.env.example` lists every variable. Uploaded files (`backend/storage/`) are never committed.

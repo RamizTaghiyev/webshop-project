@@ -18,18 +18,22 @@ type Config struct {
 	DB      DB
 	Auth    Auth
 	Storage Storage
-	Stripe  Stripe
+	Xsolla  Xsolla
 }
 
-// Stripe configures payments. With no SecretKey, checkout answers 503 and the
-// rest of the shop still runs.
-type Stripe struct {
-	// SecretKey is the API key (STRIPE_SECRET_KEY, sk_test_… in test mode).
-	SecretKey string
-	// WebhookSecret checks webhook signatures (STRIPE_WEBHOOK_SECRET, whsec_…).
-	WebhookSecret string
-	// PublicBaseURL is the storefront's address, for Stripe's success and cancel
-	// redirects (PUBLIC_BASE_URL, default http://localhost:5173).
+// Xsolla configures payments (Pay Station through the Catalog API, as a guest).
+// It needs no credentials: by default it uses Xsolla's public demo project.
+type Xsolla struct {
+	// ProjectID is the Xsolla project (XSOLLA_PROJECT_ID, default the demo project
+	// 44056). Set it to an empty value to run without checkout (checkout answers 503).
+	ProjectID string
+	// Sandbox opens the sandbox Pay Station: test cards, no real money
+	// (XSOLLA_SANDBOX, default true).
+	Sandbox bool
+	// APIURL is the Catalog API base (XSOLLA_API_URL, default https://store.xsolla.com/api).
+	APIURL string
+	// PublicBaseURL is the storefront's address, for the return URL after paying
+	// (PUBLIC_BASE_URL, default http://localhost:5173).
 	PublicBaseURL string
 }
 
@@ -76,9 +80,10 @@ func Load() (Config, error) {
 			MaxFileBytes:  512 << 20,
 			MaxImageBytes: 10 << 20,
 		},
-		Stripe: Stripe{
-			SecretKey:     os.Getenv("STRIPE_SECRET_KEY"),
-			WebhookSecret: os.Getenv("STRIPE_WEBHOOK_SECRET"),
+		Xsolla: Xsolla{
+			ProjectID:     "44056",
+			Sandbox:       true,
+			APIURL:        envOr("XSOLLA_API_URL", "https://store.xsolla.com/api"),
 			PublicBaseURL: envOr("PUBLIC_BASE_URL", "http://localhost:5173"),
 		},
 	}
@@ -105,8 +110,15 @@ func Load() (Config, error) {
 		}
 		c.Auth.CookieSecure = b
 	}
-	if c.Stripe.SecretKey != "" && c.Stripe.WebhookSecret == "" {
-		return c, errors.New("STRIPE_WEBHOOK_SECRET is not set (needed with STRIPE_SECRET_KEY; `stripe listen` prints one)")
+	if v, ok := os.LookupEnv("XSOLLA_PROJECT_ID"); ok {
+		c.Xsolla.ProjectID = v // "" turns checkout off
+	}
+	if v := os.Getenv("XSOLLA_SANDBOX"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return c, fmt.Errorf("XSOLLA_SANDBOX: want true or false, got %q", v)
+		}
+		c.Xsolla.Sandbox = b
 	}
 	if c.DB.User == "" {
 		return c, errors.New("DB_USER is not set (load .env first: set -a; . ../.env; set +a)")

@@ -4,7 +4,7 @@
 -- order, so two checkouts that share products always lock in the same order
 -- (no deadlocks). A product without an inventory row counts as 0 available.
 -- name: LockProductsForCheckout :many
-SELECT p.id, p.name, p.status, p.price_minor, p.currency,
+SELECT p.id, p.sku, p.name, p.status, p.price_minor, p.currency,
        COALESCE(i.stock_available, 0) AS stock_available
 FROM products p
 LEFT JOIN product_inventory i ON i.product_id = p.id
@@ -36,8 +36,11 @@ VALUES (?, ?, 'PENDING', ?, ?, ?);
 INSERT INTO order_items (id, order_id, product_id, product_name, unit_price_minor, currency)
 VALUES (?, ?, ?, ?, ?, ?);
 
--- name: SetOrderStripeSession :exec
-UPDATE orders SET stripe_session_id = ? WHERE id = ?;
+-- name: SetOrderPaymentOrder :exec
+UPDATE orders SET payment_order_id = ? WHERE id = ?;
+
+-- name: SetOrderProviderStatus :exec
+UPDATE orders SET provider_status = ? WHERE id = ?;
 
 -- name: GetOrder :one
 SELECT * FROM orders WHERE id = ?;
@@ -57,6 +60,33 @@ WHERE id = ? AND status = 'PENDING';
 -- name: MarkOrderExpired :execrows
 UPDATE orders SET status = 'EXPIRED'
 WHERE id = ? AND status = 'PENDING';
+
+-- MarkExpiredOrderPaid records a payment that arrived after the hold ended,
+-- once its copies were sold again (see SellAvailableStock).
+-- name: MarkExpiredOrderPaid :execrows
+UPDATE orders SET status = 'PAID', paid_at = CURRENT_TIMESTAMP
+WHERE id = ? AND status = 'EXPIRED';
+
+-- MarkOrderRefunded: Xsolla cancelled (refunded) a paid order.
+-- name: MarkOrderRefunded :execrows
+UPDATE orders SET status = 'REFUNDED'
+WHERE id = ? AND status = 'PAID';
+
+-- SellAvailableStock sells one copy straight from available stock (late payment
+-- for an expired order); it changes nothing (0 rows) if none is left.
+-- name: SellAvailableStock :execrows
+UPDATE product_inventory
+SET stock_sold = stock_sold + 1
+WHERE product_id = ? AND stock_total - stock_reserved - stock_sold >= 1;
+
+-- ListOrdersToPoll returns orders whose payment Xsolla may still report:
+-- PENDING ones, and EXPIRED or PAID ones from the last day (late payments, refunds).
+-- name: ListOrdersToPoll :many
+SELECT * FROM orders
+WHERE payment_order_id IS NOT NULL
+  AND (status = 'PENDING' OR (status IN ('EXPIRED', 'PAID') AND expires_at > sqlc.arg(since)))
+ORDER BY expires_at
+LIMIT ?;
 
 -- ListStalePendingOrders returns PENDING orders whose hold ended before the cutoff.
 -- name: ListStalePendingOrders :many

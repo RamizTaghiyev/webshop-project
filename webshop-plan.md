@@ -14,8 +14,9 @@ The block most likely came from the unclear buying flow. That flow is now decide
 |------------------|-----------------------------------------------|
 | Project type     | Portfolio / learning project                  |
 | Buyer accounts   | Guest checkout with email (no customer login) |
-| Payments         | ~~Stripe Checkout~~ → Xsolla Pay Station (sandbox), items synced to the Xsolla Catalog |
-| Catalog source   | Our MySQL stays the source of truth (stock!); products are pushed to Xsolla by SKU |
+| Payments         | ~~Stripe Checkout~~ → Xsolla Pay Station, **demo project 44056, sandbox, no credentials** |
+| Catalog source   | Products are imported *from* the Xsolla demo catalog (by SKU); our MySQL owns stock and publishing |
+| Payment status   | Polled from Xsolla (a project we don't own can't send webhooks) |
 | Where to start   | Real backend first: DB + sqlc + products API  |
 
 ---
@@ -31,6 +32,7 @@ The block most likely came from the unclear buying flow. That flow is now decide
 | 🟡 Mock only    | Storefront UI (Vite + React + TS + Tailwind) on `mockData.ts`, not calling the API yet: PR #1         |
 | ✅ Done         | Milestone 3: admin catalog management (CRUD, publishing, inventory, uploads, audit log): PR #4        |
 | ✅ Done         | Milestone 4: sales + Stripe Checkout (orders, stock holds, webhooks, sweeper): PR #5                  |
+| 🚧 In progress  | Milestone 4b: Stripe → Xsolla demo (branch `feature/xsolla`)                                           |
 | ❌ Missing      | Delivery (downloads, emails), real frontend                                                            |
 
 ---
@@ -45,7 +47,7 @@ One milestone ≈ one branch / PR.
 | 2  | Admin auth               | Superadmin bootstrap, login, sessions, role-checking middleware         | ✅ |
 | 3  | Admin catalog management | CRUD, publish/archive, inventory, uploads, audit log                    | ✅ |
 | 4  | Sales + Stripe           | Orders, stock reservation, Checkout Session, webhooks                   | ✅ |
-| 4b | Stripe → Xsolla          | Remove Stripe; Xsolla payment token + Pay Station, webhooks, catalog item sync | ⬜ |
+| 4b | Stripe → Xsolla (demo)   | Remove Stripe; import the Xsolla demo catalog, Pay Station checkout, status polling | 🚧 |
 | 5  | Delivery                 | Download endpoint, emails, success page                                 | ⬜ |
 | 6  | Frontend                 | Storefront, cart, checkout redirect, admin panel                        | 🟡 mock UI |
 | 7  | Portfolio polish         | CI, README, rate limiting, optional deploy                              | ⬜ |
@@ -106,14 +108,16 @@ Details: see section 6.
 
 Details: see section 7.
 
-### Milestone 4b: Replace Stripe with Xsolla
-- [ ] Remove Stripe: `payments/stripe.go`, its test, the `stripe-go` dependency, `STRIPE_*` config, compose env, README section.
-- [ ] Migration `000004`: `orders.stripe_session_id` → `payment_order_id` (Xsolla's order id); `products.xsolla_synced_at`.
-- [ ] `payments/xsolla.go`: REST client (no official Go SDK), Basic auth, payment token, webhook signature.
-- [ ] Checkout creates an Xsolla payment token and returns the Pay Station URL.
-- [ ] `POST /api/xsolla/webhook`: `user_validation`, `order_paid`, `order_canceled`.
-- [ ] Catalog sync: publishing/editing/archiving a product upserts or disables its Xsolla item.
-- [ ] Integration tests on the fake provider; a real sandbox purchase.
+### Milestone 4b: Replace Stripe with Xsolla (demo project, no credentials)
+- [x] Remove Stripe: `payments/stripe.go`, its test, the `stripe-go` dependency, `STRIPE_*` config, compose env, README section.
+- [x] Migration `000004`: `orders.stripe_session_id` → `payment_order_id` (Xsolla's order id), plus `orders.provider_status`.
+- [x] `payments/xsolla.go`: plain REST client (Xsolla has no server-side Go SDK) for the catalog, guest cart → Pay Station token, and order status.
+- [x] `POST /api/admin/xsolla/import`: demo catalog → DRAFT products (SKU, name, texts, price, image); re-import refreshes them.
+- [x] Checkout via Xsolla: products need a SKU; Xsolla's cart total must equal ours; returns the sandbox Pay Station URL.
+- [x] Payment status by polling (sweeper every minute + `GET /api/orders/{id}`): paid, cancelled/expired, refund, late payment.
+- [x] Tests: client unit tests on `httptest`; integration tests on the fake (checkout, polling, sweeper, import).
+- [x] Live check against the demo in a throwaway database: import of 36 items in 3 s, publish, checkout → sandbox Pay Station opens, status polled.
+- [ ] A sandbox payment with a test card (needs a person in the browser).
 - [ ] PR opened and merged.
 
 Details: see section 8.
@@ -128,7 +132,7 @@ Details: see section 8.
 - [x] Mock storefront UI (layout, product cards, sidebar filters)
 - [ ] Storefront on the real API: list, search, filters, product page.
 - [ ] Cart in `localStorage`.
-- [ ] Redirect to Stripe, then a success page.
+- [ ] Redirect to Xsolla Pay Station, then a success page that polls `GET /api/orders/{id}`.
 - [ ] Admin panel.
 
 ### Milestone 7: Portfolio polish
@@ -356,56 +360,66 @@ Applied with `docker compose exec db mysql` (command documented in the README).
 
 ---
 
-## 8. Milestone 4b: Replace Stripe with Xsolla (plan)
+## 8. Milestone 4b: Replace Stripe with Xsolla (implementation)
 
-- **Branch:** `feature/xsolla`, from `main`. Xsolla publishes no server-side Go SDK, so the client is plain REST (`net/http`, Basic auth) in `internal/payments/xsolla.go`, behind the existing `payments.Provider` interface. The checkout, order and sweeper logic stays as it is.
-- **Needs from you:** a Publisher Account project with Web Shop / Catalog enabled: project id, API key, webhook secret, and the webhook URL set to `<public URL>/api/xsolla/webhook` (use a tunnel such as `ngrok` in development).
+- **Branch:** `feature/xsolla`, from `main`. The `stripe-go` dependency is removed, and nothing new replaces it: `net/http` only.
+- **Mode, as the user decided:** Xsolla's **public demo project `44056`**, **sandbox**, **no credentials, no changes on Xsolla's side**. That rules out the admin API (pushing products, server-side tokens) and webhooks, so:
+  - products are imported *from* the demo catalog instead of pushed to it;
+  - payment status is polled instead of received.
+- **Checked live against the demo (2026-12-16):** the catalog read, guest cart fill, `payment/cart` with `sandbox` and `return_url`, and order status with the same guest header all work without credentials. A UUID is accepted as the guest id.
 
 ### 8.1 Flow
 
-1. **Catalog sync.** When a product is published or a published product changes, upsert the Xsolla virtual item: `POST /v2/project/{project_id}/admin/items/virtual_items`, or `PUT …/sku/{sku}` if it exists.
-   - Fields: `sku` = our product id (UUID; letters, digits and dashes are allowed, and it never changes the way a slug can), `name` / `description` as `{"en": …}`, `prices: [{amount, currency, is_default: true}]`, `is_enabled`, and `image_url` (public HTTPS URL of the primary image).
-   - Archive or unpublish → `is_enabled: false`. Items are never deleted, so old orders keep their SKU.
-   - Price: `price_minor` → `amount` in major units, by the currency's decimal places (USD 2, JPY 0).
-   - The sync runs after commit, like the current Stripe call. On failure the product stays published locally with `xsolla_synced_at` NULL, and the sweeper loop retries unsynced products every minute.
-2. **Checkout** (`POST /api/checkout`, body unchanged). Same transaction as today: lock, reserve, PENDING order. Then `POST /v3/project/{project_id}/admin/payment/token` with:
-   - `user.id.value` = **our order id** (Xsolla requires a user id; guests have none). Also `user.email.value`, and `user.country.value` or `X-User-Ip` (one of the two is required; IPv4 only).
-   - `purchase.items: [{sku, quantity: 1}]`.
-   - `settings.external_id` = order id, `settings.return_url` = `PUBLIC_BASE_URL/checkout/success?order_id=…`.
-   - `sandbox` from `XSOLLA_SANDBOX` (default true).
-   - The response (`token`, `order_id`) gives us `payment_order_id`. The buyer is sent to `https://(sandbox-)secure.xsolla.com/paystation4/?token=…`.
-   - Provider failure → release the hold and answer 502, as now.
-3. **Webhooks** (`POST /api/xsolla/webhook`). Verify `Authorization: Signature <sha1(raw_body + webhook_secret)>` with a constant-time compare, else answer 400 `INVALID_SIGNATURE`.
-   - `user_validation`: the user id is the order id. Answer 204 if the order is PENDING and its hold hasn't run out, else 400 `INVALID_USER`. This blocks paying for expired or unknown orders.
-   - `order_paid` (order id in `user.external_id` / `billing.transaction.external_id`): run `finishOrder` (PENDING → PAID, reserved → sold).
-   - `order_canceled`: if the order is PENDING, `releaseOrder`. If it is PAID (a refund), mark it REFUNDED and keep the copy counted as sold (the buyer may already have it; Milestone 5 revokes the download grants).
-   - Answer 5xx only for our own DB errors, so Xsolla retries. A 4xx on `order_paid` can trigger an automatic refund, so unknown or mismatched orders are logged and answered 200. Transitions only move PENDING orders, so retries change nothing (as today).
-4. **Sweeper:** unchanged (30-min hold + 5-min grace). It also retries the catalog sync.
+1. **Import** (`POST /api/admin/xsolla/import`, admin). `GET /v2/project/44056/items/virtual_items` (paged) lists the real-money items. Free ones and virtual-currency-only ones are skipped (36 of 38 items are kept).
+   - A new SKU becomes a DRAFT product: `sku`, name, description, `price_minor` (decimal → minor units by currency), type "Xsolla items" (created once, slug `xsolla-items`), stock 0, plus its image downloaded (HTTPS only, size-capped, checked by content, 6 at a time) as the primary preview.
+   - A known SKU gets Xsolla's current name, texts and price.
+   - Everything runs in one transaction with one audit row. Images are fetched after commit.
+   - The admin then sets stock, uploads the file and publishes, as before.
+2. **Checkout** (`POST /api/checkout`, body unchanged). Same transaction as before: lock, check, reserve, PENDING order. A product without a SKU → 409. After commit:
+   1. `PUT …/cart/fill` with `x-unauthorized-id: <our order id>` (the buyer's guest id).
+   2. `POST …/payment/cart` with `{"sandbox": true, "settings": {"return_url": PUBLIC_BASE_URL/checkout/success?order_id=…}}` returns the token and Xsolla's order id. The id is saved in `orders.payment_order_id`; if saving fails, the order is released (500), since we couldn't find the payment later.
+   3. If the cart total or currency differs from our order, the order is released and the answer is 409 (the demo prices changed: re-import).
+   4. Answer: `{order_id, checkout_url: https://sandbox-secure.xsolla.com/paystation4/?token=…, expires_at}`.
+3. **Polling** (`GET …/order/{xsolla id}`, same guest header). The sweeper runs every minute for PENDING orders, and for EXPIRED or PAID orders whose hold ended less than 24 h ago. `GET /api/orders/{id}` also polls a PENDING order at once. `orders.provider_status` stores the last status seen, so each change is handled once:
 
-### 8.2 Code changes
+   | Xsolla | Our order | Result |
+   |---|---|---|
+   | `paid` / `done` | PENDING | PAID; held copies → sold |
+   | `paid` / `done` | EXPIRED | Copies sold again if available (PAID); else a WARNING for a manual refund |
+   | `canceled` / `expired` / unknown | PENDING | EXPIRED; held copies released |
+   | `canceled` | PAID | REFUNDED (copies stay sold: the buyer may have the files) |
 
-| Where | Change |
+4. **Sweeper:** after the 30-min hold and a 5-min grace, it polls once more (a payment wins) and then releases the order.
+
+### 8.2 Files
+
+| File | Change |
 |---|---|
-| `internal/payments/payments.go` | `Session` → `{OrderRef, URL}`. New event kind `EventValidateUser`. `Item` gets `SKU`. |
-| `internal/payments/xsolla.go` (+ test) | Client: `CreateSession`, `ParseWebhook` (signature + the 3 types), `UpsertItem` / `DisableItem`. Tests use `httptest` against canned Xsolla responses and signed webhook bodies. |
-| `internal/payments/fake.go` | Same new methods, so the integration tests keep running without the network. |
-| `internal/api/checkout/` | Webhook route renamed to `/api/xsolla/webhook`. `user_validation` answers 204/400. Store `payment_order_id`. |
-| `internal/api/admin/products.go` | After a status change or update, call the catalog sync (after commit). |
-| `db/migrations/000004_xsolla.*` | Rename the column (unique index kept), add `products.xsolla_synced_at`. |
-| `internal/config` | `XSOLLA_PROJECT_ID`, `XSOLLA_API_KEY`, `XSOLLA_WEBHOOK_SECRET`, `XSOLLA_SANDBOX`. Drop `STRIPE_*`. With no key, checkout answers 503 as before. |
-| compose, `.env.example`, README, CLAUDE.md | Swap the Stripe settings and docs for Xsolla. |
+| `internal/payments/payments.go` | `Provider`: `CreateSession`, `OrderStatus`, `Catalog`. Types `Item{SKU}`, `Session{ProviderOrderID, URL, TotalMinor, Currency}`, `OrderStatus`, `CatalogItem`. |
+| `internal/payments/xsolla.go` (+ test) | The client and `parseAmount` (exact decimal → minor units, 0/2/3-decimal currencies). |
+| `internal/payments/fake.go` | Settable statuses, price drift, catalog, and failure mode. |
+| `internal/api/checkout/` | `checkout.go` (SKU and price checks), `orders.go` (polling, `sellLate`, sweeper), `status.go` (`GET /api/orders/{id}`). `webhook.go` removed. |
+| `internal/api/admin/xsolla.go` | The import. `uploads.go` gains the shared `imageSize`. |
+| `db/migrations/000004_xsolla.*`, `db/queries/` | Column rename, `provider_status`, and queries for polling, late sale, refund, and SKU lookup. |
+| `internal/config`, `main.go` | `XSOLLA_PROJECT_ID` (default 44056; empty = checkout off), `XSOLLA_SANDBOX` (default true), `XSOLLA_API_URL`. |
 
-### 8.3 Risks and things to confirm in the sandbox first
+### 8.3 Known limits
 
-- **Token lifetime vs our 30-min hold.** Xsolla tokens live for days and can't be shortened per request. `user_validation` blocks *opening* Pay Station after the hold ends, but someone who opened it at minute 29 could still pay later. Plan: on `order_paid` for an EXPIRED order, try to reserve and sell a copy again. If none is left, log a WARNING for a manual refund, as today. Possible extra guard: Xsolla's `limits.per_item` ("global item limitation"), if the sandbox shows it decrements per purchase.
-- Which webhook model the project uses. Projects created after 2025-01-22 get `order_paid` / `order_canceled`; older ones get `payment` / `refund`. The plan targets the new model.
-- Whether `settings.external_id` is echoed back in webhooks (we don't depend on it: the user id already is the order id), and whether it is mandatory.
-- `image_url` limits (280×280, ≤150 KB PNG/JPG, HTTPS): our uploads can be larger. First version: send it only when the file meets the limits, otherwise leave it out.
-- Whether an order can be cancelled server-side when checkout fails after the token is created. Not found in the docs; harmless, because `user_validation` rejects it.
+- **Late payment:** Pay Station tokens outlive our 30-min hold and can't be shortened, so a buyer can pay after the hold. Covered by `sellLate` and the WARNING.
+- **Demo prices** can change at any time: checkout refuses on a mismatch, and re-running the import fixes it.
+- Demo orders are shared with everyone who uses the demo project. Never use it with real money (`XSOLLA_SANDBOX=false`).
 
-### 8.4 Verification
+### 8.4 Later, with our own Xsolla project (needs credentials)
 
-- [ ] `go vet ./... && TEST_DB_DSN=... go test -race ./...` passes. `TestCheckoutIntegration` is ported to the new webhook types, plus `user_validation` and catalog-sync cases. `TestXsollaParseWebhook` covers good, tampered and wrong-secret signatures.
-- [ ] `grep -ri stripe backend` is empty, apart from migration 000003.
-- [ ] Sandbox: publish a product → the item appears in Publisher Account. Checkout → Pay Station test card → `order_paid` → order PAID, stock sold. Abandon → the sweeper releases the stock. Refund in Publisher Account → REFUNDED.
+- Push our own products to the Catalog with the admin API (`POST/PUT /v2/project/{id}/admin/items/virtual_items`, Basic auth `project_id:api_key`). Our MySQL stays the stock authority.
+- Create server-side tokens (`POST /v3/project/{id}/admin/payment/token`, user id = order id, `settings.external_id`).
+- Signed webhooks instead of polling: `Authorization: Signature sha1(raw_body + secret)`. `user_validation` answers 204 or 400 `INVALID_USER` and blocks expired orders. `order_paid`, `order_canceled`. Answer 5xx only for our own errors, since a 4xx can auto-refund.
+- Then the Xsolla AI Toolkit (Milestone 7) to review the integration.
 
+### 8.5 Verification
+
+- [x] `go vet ./... && TEST_DB_DSN=... go test -race ./...` passes.
+- [x] Migration 000004 up, down and up again on a fresh database.
+- [x] `grep -ri stripe backend` finds only migrations 000003 and 000004 (history).
+- [x] Live demo, in a throwaway DB: import (36 items, 35 images, 3 s), publish, checkout → sandbox Pay Station loads (200), `provider_status = new` after polling.
+- [ ] Pay with a sandbox test card in the browser → the order turns PAID within a minute.

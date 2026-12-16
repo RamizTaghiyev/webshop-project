@@ -24,14 +24,14 @@ Products have limited stock (a fixed number of copies per product).
 backend/
   main.go               config -> MySQL pool -> HTTP server (graceful shutdown)
   cli.go                CLI subcommands (create-superadmin)
-  internal/config/      env vars (PORT, DB_*, ADMIN_SESSION_TTL, COOKIE_SECURE, STORAGE_DIR, MAX_*_MB, STRIPE_*, PUBLIC_BASE_URL)
+  internal/config/      env vars (PORT, DB_*, ADMIN_SESSION_TTL, COOKIE_SECURE, STORAGE_DIR, MAX_*_MB, XSOLLA_*, PUBLIC_BASE_URL)
   internal/auth/        bcrypt passwords, session tokens, validation
   internal/storage/     uploaded files on local disk (STORAGE_DIR)
-  internal/payments/    Stripe Checkout + webhook verification (and a fake for tests)
+  internal/payments/    Xsolla client (catalog, Pay Station token, order status) and a fake for tests
   internal/api/         route wiring (server.go) + one package per area:
     catalog/            public storefront: products, taxonomy, preview images
     admin/              admin login/sessions, admin accounts, catalog management, uploads
-    checkout/           guest checkout, Stripe webhook, stock-hold sweeper
+    checkout/           guest checkout, order status, Xsolla polling + stock-hold sweeper
   internal/httpx/       shared HTTP helpers: JSON in/out, error mapping, paging, request log
   internal/db/          sqlc-generated code (do not edit; regenerate) + hand-written
                         tx.go, audit.go, errors.go, status.go
@@ -132,39 +132,48 @@ curl -b jar -F file=@pack.zip localhost:8080/api/admin/products/<id>/files
 curl -b jar -H 'Content-Type: application/json' -d '{"status":"PUBLISHED"}' localhost:8080/api/admin/products/<id>/status
 ```
 
-## Checkout and payments (Stripe test mode)
-Guest checkout: no customer account, only an email. The buyer pays on Stripe's hosted Checkout page.
+## Checkout and payments (Xsolla Pay Station, demo project)
+Guest checkout: no customer account, only an email. The buyer pays on Xsolla's hosted **Pay Station**. By default the
+shop uses Xsolla's public **demo project** (`44056`) in **sandbox** mode: no Xsolla account, no API key, nothing to set
+up, and no real money.
+
+The demo project's catalog can't be changed, so products come *from* Xsolla: an admin imports the catalog, then sets
+stock, adds the downloadable file and publishes, as for any product. Xsolla sells by SKU, so only products with a SKU
+can be bought (imported ones always have one). A project we don't own can't send webhooks, so the shop **polls**
+Xsolla's order status instead.
 
 | Endpoint | Notes |
 |---|---|
-| `POST /api/checkout` | `{"email": "...", "product_ids": ["..."]}` (1–20 products, one copy each, one currency). Holds one copy of each for **30 minutes** and returns **201** `{order_id, checkout_url, expires_at}`: send the buyer to `checkout_url`. **404** unknown/unpublished product, **409** out of stock, **502** Stripe unreachable (nothing stays held), **503** payments not configured. |
-| `POST /api/stripe/webhook` | Called by Stripe, checked with `STRIPE_WEBHOOK_SECRET`. `checkout.session.completed` → order **PAID**, held copies become sold. `checkout.session.expired` → order **EXPIRED**, copies released. Repeats are harmless. |
+| `POST /api/admin/xsolla/import` | Admin. Copies the Xsolla catalog (real-money items) into our products: new SKUs become **DRAFT** products (type "Xsolla items", stock 0, image downloaded as the primary preview); SKUs we already have get Xsolla's current name, texts and price. Safe to re-run. Returns `{created, updated, items}`. |
+| `POST /api/checkout` | `{"email": "...", "product_ids": ["..."]}` (1–20 products, one copy each, one currency). Holds one copy of each for **30 minutes** and returns **201** `{order_id, checkout_url, expires_at}`: send the buyer to `checkout_url`. **404** unknown/unpublished product, **409** out of stock / no SKU / Xsolla's price differs from ours (re-import), **502** Xsolla unreachable (nothing stays held), **503** payments off. |
+| `GET /api/orders/{id}` | The buyer's order: `{id, status, total_minor, currency, expires_at, paid_at, items}` (no email). A PENDING order is checked with Xsolla first, so the success page sees a payment at once. |
 
-A background sweeper (every minute) also releases orders still PENDING 5 minutes after their hold ended, in case a
-webhook never arrives. Without `STRIPE_SECRET_KEY` the shop runs normally and only checkout answers 503.
+Behind the scenes a sweeper runs every minute:
+- It polls Xsolla for orders whose payment may still change. Paid → order **PAID**, held copies become sold.
+  Cancelled or expired → **EXPIRED**, copies released. A refund of a paid order → **REFUNDED**.
+- It releases orders still PENDING 5 minutes after their hold ended.
+- A payment that arrives after the hold ended sells the copies again if any are left; if not, it logs a `WARNING` for
+  a manual refund.
 
-### Try it with Stripe (test mode, no real money)
-1. Create a free account at <https://dashboard.stripe.com/register>. Keep the **Test mode** switch on, open
-   **Developers → API keys** and put the secret key in `.env`: `STRIPE_SECRET_KEY=sk_test_...`
-2. Install the [Stripe CLI](https://docs.stripe.com/stripe-cli) and run `stripe login`.
-3. Forward webhooks to your backend (keep it running):
-   ```sh
-   stripe listen --forward-to localhost:8080/api/stripe/webhook
-   ```
-   It prints `whsec_...`: put it in `.env` as `STRIPE_WEBHOOK_SECRET`, then restart the backend
-   (`docker compose up -d backend`, or reload `.env` and `go run .`).
-4. Start a checkout and open the returned `checkout_url` in a browser:
-   ```sh
-   curl -H 'Content-Type: application/json' localhost:8080/api/checkout \
-     -d '{"email":"buyer@example.com","product_ids":["e0000000-0000-4000-8000-000000000001"]}'
-   ```
-5. Pay with card `4242 4242 4242 4242`, any future date, any CVC. The `stripe listen` window shows the webhook,
-   and the order is now PAID:
-   ```sh
-   docker compose exec db sh -c 'mysql -u"$MYSQL_USER" -p"$MYSQL_PASSWORD" "$MYSQL_DATABASE" \
-     -e "SELECT id, email, status, total_minor FROM orders ORDER BY created_at DESC LIMIT 5"'
-   ```
-After paying, Stripe redirects to `PUBLIC_BASE_URL/checkout/success`, which the frontend doesn't have yet (Milestone 6).
+Settings: `XSOLLA_PROJECT_ID` (default `44056`; set it empty to turn checkout off), `XSOLLA_SANDBOX` (default `true`),
+`PUBLIC_BASE_URL` (the storefront, where Pay Station sends the buyer back: `/checkout/success?order_id=…`).
+
+### Try it (sandbox, no account needed)
+```sh
+# as an admin (see "Admin auth" for the login and the cookie jar)
+curl -b jar -X POST localhost:8080/api/admin/xsolla/import          # 36 demo items as DRAFT products
+curl -b jar -H 'Content-Type: application/json' -X PUT -d '{"stock_total":5}' localhost:8080/api/admin/products/<id>/inventory
+curl -b jar -F file=@pack.zip localhost:8080/api/admin/products/<id>/files
+curl -b jar -H 'Content-Type: application/json' -d '{"status":"PUBLISHED"}' localhost:8080/api/admin/products/<id>/status
+
+# as a buyer
+curl -H 'Content-Type: application/json' localhost:8080/api/checkout \
+  -d '{"email":"buyer@example.com","product_ids":["<id>"]}'
+```
+Open the returned `checkout_url` (sandbox Pay Station) and pay with one of Xsolla's
+[sandbox test cards](https://developers.xsolla.com/doc/pay-station/testing/test-cards/). Within a minute, or at once with
+`curl localhost:8080/api/orders/<order_id>`, the order is PAID. The success page itself (`/checkout/success`) comes
+with the frontend (Milestone 6).
 
 ## sqlc
 Queries live in `backend/db/queries/*.sql`; the schema is read from the migrations. After changing either, regenerate

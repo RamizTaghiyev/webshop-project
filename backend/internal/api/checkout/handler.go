@@ -1,5 +1,6 @@
-// Package checkout serves guest checkout and Stripe's webhook, and runs the
-// sweeper that releases stock held by checkouts that were never paid.
+// Package checkout serves guest checkout through Xsolla Pay Station and the
+// buyer's order status, and runs the sweeper that polls Xsolla for payments and
+// releases stock held by checkouts that were never paid.
 package checkout
 
 import (
@@ -14,7 +15,7 @@ import (
 type Handler struct {
 	db *sql.DB
 	q  *db.Queries
-	// pay is nil when payments aren't configured; checkout and webhook then answer 503.
+	// pay is nil when payments aren't configured; checkout then answers 503.
 	pay payments.Provider
 }
 
@@ -24,7 +25,7 @@ func New(conn *sql.DB, pay payments.Provider) *Handler {
 
 func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/checkout", h.handleCheckout)
-	mux.HandleFunc("POST /api/stripe/webhook", h.handleStripeWebhook)
+	mux.HandleFunc("GET /api/orders/{id}", h.handleGetOrder)
 }
 
 // inTx runs fn in a transaction, committing if it returns nil.
