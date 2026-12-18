@@ -253,6 +253,27 @@ var currencyDecimals = map[string]int{
 	"BHD": 3, "IQD": 3, "JOD": 3, "KWD": 3, "LYD": 3, "OMR": 3, "TND": 3,
 }
 
+// FormatAmount prints minor units as a decimal with the currency's precision
+// ("12.00 USD", "500 JPY", "1.250 KWD"); the inverse of parseAmount.
+func FormatAmount(minor int64, currency string) string {
+	dec, ok := currencyDecimals[strings.ToUpper(currency)]
+	if !ok {
+		dec = 2
+	}
+	sign := ""
+	if minor < 0 {
+		sign, minor = "-", -minor
+	}
+	if dec == 0 {
+		return fmt.Sprintf("%s%d %s", sign, minor, currency)
+	}
+	unit := int64(1)
+	for range dec {
+		unit *= 10
+	}
+	return fmt.Sprintf("%s%d.%0*d %s", sign, minor/unit, dec, minor%unit, currency)
+}
+
 // parseAmount turns a decimal string ("9.99", "11.0000") into minor units of
 // currency. Digits beyond the currency's precision must be zero.
 func parseAmount(s, currency string) (int64, error) {

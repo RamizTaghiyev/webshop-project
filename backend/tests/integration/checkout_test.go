@@ -38,7 +38,7 @@ func newCheckoutServer(t *testing.T, conn *sql.DB, pay payments.Provider) *api.S
 	if err != nil {
 		t.Fatal(err)
 	}
-	return api.NewServer(conn, config.Config{Auth: config.Auth{SessionTTL: time.Hour}}, store, pay)
+	return api.NewServer(conn, config.Config{Auth: config.Auth{SessionTTL: time.Hour}}, store, pay, nil)
 }
 
 type stock struct{ reserved, sold int }

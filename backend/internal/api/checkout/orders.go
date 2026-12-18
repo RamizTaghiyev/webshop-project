@@ -31,22 +31,23 @@ const (
 	pollBatch  = 200
 )
 
-// finishOrder marks a PENDING order PAID and moves its copies from reserved to sold.
-// It returns the order's status before the call ("" if there is no such order);
-// anything but PENDING means nothing changed.
+// finishOrder marks a PENDING order PAID, moves its copies from reserved to sold
+// and issues its download grants. It returns the order's status before the call
+// ("" if there is no such order); anything but PENDING means nothing changed.
 func (h *Handler) finishOrder(ctx context.Context, orderID string) (string, error) {
-	return h.closeOrder(ctx, orderID, (*db.Queries).SellReservedStock, (*db.Queries).MarkOrderPaid)
+	return h.closeOrder(ctx, orderID, (*db.Queries).SellReservedStock, (*db.Queries).MarkOrderPaid, h.issueGrants)
 }
 
 // releaseOrder marks a PENDING order EXPIRED and gives its reserved copies back.
 // The return value is as for finishOrder.
 func (h *Handler) releaseOrder(ctx context.Context, orderID string) (string, error) {
-	return h.closeOrder(ctx, orderID, (*db.Queries).ReleaseStock, (*db.Queries).MarkOrderExpired)
+	return h.closeOrder(ctx, orderID, (*db.Queries).ReleaseStock, (*db.Queries).MarkOrderExpired, nil)
 }
 
 func (h *Handler) closeOrder(ctx context.Context, orderID string,
 	stock func(*db.Queries, context.Context, string) (int64, error),
 	mark func(*db.Queries, context.Context, string) (int64, error),
+	after func(context.Context, *db.Queries, []db.OrderItem) error, // may be nil
 ) (string, error) {
 	var before string
 	err := h.inTx(ctx, func(q *db.Queries) error {
@@ -74,8 +75,13 @@ func (h *Handler) closeOrder(ctx context.Context, orderID string,
 				return fmt.Errorf("order %s: product %s has no reserved copy", orderID, it.ProductID)
 			}
 		}
-		_, err = mark(q, ctx, orderID)
-		return err
+		if _, err := mark(q, ctx, orderID); err != nil {
+			return err
+		}
+		if after != nil {
+			return after(ctx, q, items)
+		}
+		return nil
 	})
 	if err != nil {
 		return "", err
@@ -87,7 +93,7 @@ var errSoldOut = errors.New("sold out")
 
 // sellLate handles money that arrived after an order EXPIRED (its hold was
 // released): it sells the copies again if every product still has one, and
-// marks the order PAID. It reports whether it did.
+// marks the order PAID with its download grants. It reports whether it did.
 func (h *Handler) sellLate(ctx context.Context, orderID string) (bool, error) {
 	err := h.inTx(ctx, func(q *db.Queries) error {
 		o, err := q.GetOrderForUpdate(ctx, orderID)
@@ -110,8 +116,10 @@ func (h *Handler) sellLate(ctx context.Context, orderID string) (bool, error) {
 				return errSoldOut // rolls back the copies sold so far
 			}
 		}
-		_, err = q.MarkExpiredOrderPaid(ctx, orderID)
-		return err
+		if _, err := q.MarkExpiredOrderPaid(ctx, orderID); err != nil {
+			return err
+		}
+		return h.issueGrants(ctx, q, items)
 	})
 	if errors.Is(err, errSoldOut) {
 		return false, nil
@@ -220,7 +228,8 @@ func (h *Handler) SweepExpiredOrders(ctx context.Context, now time.Time) (int, e
 	}
 }
 
-// RunSweeper polls Xsolla and releases stale holds every interval until ctx is cancelled.
+// RunSweeper polls Xsolla, releases stale holds and sends delivery emails every
+// interval until ctx is cancelled.
 func (h *Handler) RunSweeper(ctx context.Context, every time.Duration) {
 	t := time.NewTicker(every)
 	defer t.Stop()
@@ -238,6 +247,9 @@ func (h *Handler) RunSweeper(ctx context.Context, every time.Duration) {
 			}
 			if n > 0 {
 				log.Printf("sweeper: released %d expired order(s)", n)
+			}
+			if _, err := h.SendDeliveryEmails(ctx, time.Now()); err != nil && ctx.Err() == nil {
+				log.Printf("sweeper: delivery emails: %v", err)
 			}
 		}
 	}

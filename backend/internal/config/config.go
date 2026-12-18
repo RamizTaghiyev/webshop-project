@@ -14,11 +14,35 @@ import (
 )
 
 type Config struct {
-	Port    string
-	DB      DB
-	Auth    Auth
-	Storage Storage
-	Xsolla  Xsolla
+	Port     string
+	DB       DB
+	Auth     Auth
+	Storage  Storage
+	Xsolla   Xsolla
+	Delivery Delivery
+}
+
+// Delivery configures what a buyer gets after paying: download links and the email.
+type Delivery struct {
+	// Secret signs download tokens (DOWNLOAD_SECRET). Keep it stable: links are
+	// computed from it again for the order page and the email. Empty: main makes
+	// a random one at startup, so those links break on restart.
+	Secret string
+	// TTL is how long a download link works after payment (DOWNLOAD_TTL, default 168h).
+	TTL time.Duration
+	// MaxDownloads is how often one link can be used (DOWNLOAD_MAX, default 5).
+	MaxDownloads int32
+	// SMTP sends the delivery email. Host empty: the email is only logged.
+	SMTP SMTP
+}
+
+// SMTP is the mail server for delivery emails (Mailpit in development).
+type SMTP struct {
+	Host     string // SMTP_HOST
+	Port     string // SMTP_PORT, default 1025 (Mailpit)
+	User     string // SMTP_USER; empty sends without auth
+	Password string // SMTP_PASSWORD
+	From     string // MAIL_FROM, default shop@localhost
 }
 
 // Xsolla configures payments (Pay Station through the Catalog API, as a guest).
@@ -86,6 +110,18 @@ func Load() (Config, error) {
 			APIURL:        envOr("XSOLLA_API_URL", "https://store.xsolla.com/api"),
 			PublicBaseURL: envOr("PUBLIC_BASE_URL", "http://localhost:5173"),
 		},
+		Delivery: Delivery{
+			Secret:       os.Getenv("DOWNLOAD_SECRET"),
+			TTL:          7 * 24 * time.Hour,
+			MaxDownloads: 5,
+			SMTP: SMTP{
+				Host:     os.Getenv("SMTP_HOST"),
+				Port:     envOr("SMTP_PORT", "1025"),
+				User:     os.Getenv("SMTP_USER"),
+				Password: os.Getenv("SMTP_PASSWORD"),
+				From:     envOr("MAIL_FROM", "shop@localhost"),
+			},
+		},
 	}
 	for key, dst := range map[string]*int64{"MAX_FILE_MB": &c.Storage.MaxFileBytes, "MAX_IMAGE_MB": &c.Storage.MaxImageBytes} {
 		if v := os.Getenv(key); v != "" {
@@ -102,6 +138,20 @@ func Load() (Config, error) {
 			return c, fmt.Errorf("ADMIN_SESSION_TTL: want a positive duration like 12h, got %q", v)
 		}
 		c.Auth.SessionTTL = d
+	}
+	if v := os.Getenv("DOWNLOAD_TTL"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d <= 0 {
+			return c, fmt.Errorf("DOWNLOAD_TTL: want a positive duration like 168h, got %q", v)
+		}
+		c.Delivery.TTL = d
+	}
+	if v := os.Getenv("DOWNLOAD_MAX"); v != "" {
+		n, err := strconv.ParseInt(v, 10, 32)
+		if err != nil || n <= 0 {
+			return c, fmt.Errorf("DOWNLOAD_MAX: want a positive number, got %q", v)
+		}
+		c.Delivery.MaxDownloads = int32(n)
 	}
 	if v := os.Getenv("COOKIE_SECURE"); v != "" {
 		b, err := strconv.ParseBool(v)

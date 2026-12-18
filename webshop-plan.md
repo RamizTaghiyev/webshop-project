@@ -33,7 +33,8 @@ The block most likely came from the unclear buying flow. That flow is now decide
 | ✅ Done         | Milestone 3: admin catalog management (CRUD, publishing, inventory, uploads, audit log): PR #4        |
 | ✅ Done         | Milestone 4: sales + Stripe Checkout (orders, stock holds, webhooks, sweeper): PR #5                  |
 | ✅ Done         | Milestone 4b: Stripe → Xsolla demo (catalog import, Pay Station, status polling): PR #6                |
-| ❌ Missing      | Delivery (downloads, emails), real frontend                                                            |
+| ✅ Done         | Milestone 5: delivery (download links, email, Mailpit): PR #8                                          |
+| ❌ Missing      | Real frontend                                                                                          |
 
 ---
 
@@ -48,7 +49,7 @@ One milestone ≈ one branch / PR.
 | 3  | Admin catalog management | CRUD, publish/archive, inventory, uploads, audit log                    | ✅ |
 | 4  | Sales + Stripe           | Orders, stock reservation, Checkout Session, webhooks                   | ✅ |
 | 4b | Stripe → Xsolla (demo)   | Remove Stripe; import the Xsolla demo catalog, Pay Station checkout, status polling | ✅ |
-| 5  | Delivery                 | Download endpoint, emails, success page                                 | ⬜ |
+| 5  | Delivery                 | Download links, delivery email (success page → M6)                      | ✅ |
 | 6  | Frontend                 | Storefront, cart, checkout redirect, admin panel                        | 🟡 mock UI |
 | 7  | Portfolio polish         | CI, README, rate limiting, optional deploy                              | ⬜ |
 
@@ -123,16 +124,17 @@ Details: see section 7.
 Details: see section 8.
 
 ### Milestone 5: Delivery
-- [ ] Issue download grants when an order becomes PAID (moved here from M4: the raw token is shown once, so it's created where it's delivered).
-- [ ] `GET /api/downloads/{token}` checks the grant, then streams files with `PURCHASE_REQUIRED` access.
-- [ ] Emails sent over SMTP; add **Mailpit** to compose for development.
-- [ ] The order success page shows the download links.
+- [x] Issue download grants when an order becomes PAID (moved here from M4: the raw token is shown once, so it's created where it's delivered).
+- [x] `GET /api/downloads/{token}` checks the grant, then streams files with `PURCHASE_REQUIRED` access.
+- [x] Emails sent over SMTP; add **Mailpit** to compose for development.
+- [x] PR opened and merged (#8).
 
 ### Milestone 6: Frontend (Vite + React + TS + Tailwind)
 - [x] Mock storefront UI (layout, product cards, sidebar filters)
 - [ ] Storefront on the real API: list, search, filters, product page.
 - [ ] Cart in `localStorage`.
 - [ ] Redirect to Xsolla Pay Station, then a success page that polls `GET /api/orders/{id}`.
+- [ ] The success page shows each item's download link (moved here from M5: the API already returns them).
 - [ ] Admin panel.
 
 ### Milestone 7: Portfolio polish
@@ -423,3 +425,38 @@ Applied with `docker compose exec db mysql` (command documented in the README).
 - [x] `grep -ri stripe backend` finds only migrations 000003 and 000004 (history).
 - [x] Live demo, in a throwaway DB: import (36 items, 35 images, 3 s), publish, checkout → sandbox Pay Station loads (200), `provider_status = new` after polling.
 - [x] Pay with a sandbox test card in the browser → the order turned PAID (Xsolla order 825034823, status `done`; stock 1 sold, 4 available).
+
+---
+
+## 9. Milestone 5: Delivery (implementation) ✅ (merged in PR #8)
+
+Branch `feature/delivery`.
+
+### 9.1 Flow
+
+- `finishOrder` and `sellLate` create one `download_grants` row per order item in the transaction that marks the order PAID.
+- Token = `base64url(HMAC-SHA256(DOWNLOAD_SECRET, "download:" + grant id))`; only `sha256(token)` is stored, and the server recomputes the token for the order page and the email.
+- `GET /api/downloads/{token}` lists the files; `…/files/{file_id}` streams one and counts it with a conditional `UPDATE` (`download_count < max_downloads AND expires_at > now`), so parallel downloads can't pass the limit.
+- The sweeper sends the delivery email: it claims `orders.delivery_email_sent_at` first (no double sends) and clears it again if sending fails (retry). Orders paid longer ago than the link TTL are skipped.
+
+### 9.2 Files
+
+| File | What |
+|---|---|
+| `db/migrations/000005_delivery.*.sql` | `orders.delivery_email_sent_at` + index. |
+| `db/queries/delivery.sql` | Grants, downloadable files, download counting, email claim. |
+| `internal/api/checkout/delivery.go` | Issue grants, links, delivery email. |
+| `internal/api/delivery/` | Download endpoints. |
+| `internal/mail/` | SMTP sender, log sender, fake for tests. |
+| `internal/auth` | `DownloadToken`. |
+| `internal/config`, `main.go` | `DOWNLOAD_SECRET`, `DOWNLOAD_TTL`, `DOWNLOAD_MAX`, `SMTP_*`, `MAIL_FROM`. |
+| `docker-compose.yml` | Mailpit (SMTP 1025, inbox 8025). |
+| `tests/integration/delivery_test.go` | `TestDeliveryIntegration`. |
+
+### 9.3 Verification
+
+- [x] `go vet ./... && go test ./...` passes (unit tests; integration tests compile).
+- [x] `TEST_DB_DSN=... go test -race ./...` passes (`TestDeliveryIntegration`: grants on payment and late payment, order-page links, listing, download counting, Range/HEAD, other files 404, used up/expired 410, refund 403, concurrent downloads, email once + retry + TTL cutoff).
+- [x] Migration 000005 up, down and up again (dev database: 5 → 4 → 5).
+- [x] Compose starts Mailpit; the backend logs `mail: smtp mailpit:1025`; `mail.SMTP` delivers to Mailpit (UTF-8 subject intact).
+- [x] Live (2026-12-18): sandbox card payment → order PAID (Xsolla `done`), download link on the order page, delivery email in Mailpit in the same second, link lists `pack.zip`, download matches the uploaded sha256, `downloads_left` 5 → 4.

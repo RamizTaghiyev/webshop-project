@@ -2,6 +2,7 @@
 package auth
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -77,6 +78,16 @@ func NewToken() (string, error) {
 func HashToken(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])
+}
+
+// DownloadToken returns the token of a download grant: an HMAC of the grant id
+// under the server's DOWNLOAD_SECRET. Only HashToken(token) is stored, but the
+// server can compute the token again to show the link on the order page and in
+// the delivery email.
+func DownloadToken(secret []byte, grantID string) string {
+	m := hmac.New(sha256.New, secret)
+	m.Write([]byte("download:" + grantID))
+	return base64.RawURLEncoding.EncodeToString(m.Sum(nil))
 }
 
 // NewID returns a random (version 4) UUID string for the char(36) id columns.
