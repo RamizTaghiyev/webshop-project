@@ -33,7 +33,7 @@ The block most likely came from the unclear buying flow. That flow is now decide
 | ✅ Done         | Milestone 3: admin catalog management (CRUD, publishing, inventory, uploads, audit log): PR #4        |
 | ✅ Done         | Milestone 4: sales + Stripe Checkout (orders, stock holds, webhooks, sweeper): PR #5                  |
 | ✅ Done         | Milestone 4b: Stripe → Xsolla demo (catalog import, Pay Station, status polling): PR #6                |
-| 🟡 In progress  | Milestone 5: delivery (download links, email, Mailpit) on `feature/delivery`                           |
+| ✅ Done         | Milestone 5: delivery (download links, email, Mailpit): PR #8                                          |
 | ❌ Missing      | Real frontend                                                                                          |
 
 ---
@@ -49,7 +49,7 @@ One milestone ≈ one branch / PR.
 | 3  | Admin catalog management | CRUD, publish/archive, inventory, uploads, audit log                    | ✅ |
 | 4  | Sales + Stripe           | Orders, stock reservation, Checkout Session, webhooks                   | ✅ |
 | 4b | Stripe → Xsolla (demo)   | Remove Stripe; import the Xsolla demo catalog, Pay Station checkout, status polling | ✅ |
-| 5  | Delivery                 | Download links, delivery email (success page → M6)                      | 🟡 |
+| 5  | Delivery                 | Download links, delivery email (success page → M6)                      | ✅ |
 | 6  | Frontend                 | Storefront, cart, checkout redirect, admin panel                        | 🟡 mock UI |
 | 7  | Portfolio polish         | CI, README, rate limiting, optional deploy                              | ⬜ |
 
@@ -127,7 +127,7 @@ Details: see section 8.
 - [x] Issue download grants when an order becomes PAID (moved here from M4: the raw token is shown once, so it's created where it's delivered).
 - [x] `GET /api/downloads/{token}` checks the grant, then streams files with `PURCHASE_REQUIRED` access.
 - [x] Emails sent over SMTP; add **Mailpit** to compose for development.
-- [ ] PR opened and merged.
+- [x] PR opened and merged (#8).
 
 ### Milestone 6: Frontend (Vite + React + TS + Tailwind)
 - [x] Mock storefront UI (layout, product cards, sidebar filters)
@@ -428,7 +428,7 @@ Applied with `docker compose exec db mysql` (command documented in the README).
 
 ---
 
-## 9. Milestone 5: Delivery (implementation)
+## 9. Milestone 5: Delivery (implementation) ✅ (merged in PR #8)
 
 Branch `feature/delivery`.
 
