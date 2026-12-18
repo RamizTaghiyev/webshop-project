@@ -17,6 +17,7 @@ import (
 
 	"github.com/RamizTaghiyev/webshop-project/backend/internal/api"
 	"github.com/RamizTaghiyev/webshop-project/backend/internal/config"
+	"github.com/RamizTaghiyev/webshop-project/backend/internal/mail"
 	"github.com/RamizTaghiyev/webshop-project/backend/internal/payments"
 	"github.com/RamizTaghiyev/webshop-project/backend/internal/storage"
 )
@@ -58,7 +59,15 @@ func main() {
 	} else {
 		log.Println("payments: XSOLLA_PROJECT_ID is empty; checkout is disabled")
 	}
-	apiServer := api.NewServer(conn, cfg, store, pay)
+	// Delivery email: SMTP (Mailpit in development), or only logged without SMTP_HOST.
+	var mailer mail.Mailer = mail.Log{}
+	if m := cfg.Delivery.SMTP; m.Host != "" {
+		mailer = mail.SMTP{Host: m.Host, Port: m.Port, User: m.User, Password: m.Password, From: m.From}
+		log.Printf("mail: smtp %s:%s", m.Host, m.Port)
+	} else {
+		log.Println("mail: SMTP_HOST is empty; delivery emails are only logged")
+	}
+	apiServer := api.NewServer(conn, cfg, store, pay, mailer)
 
 	// The sweeper polls Xsolla for payments and releases stock held by checkouts that were never paid.
 	sweepCtx, stopSweeper := context.WithCancel(context.Background())

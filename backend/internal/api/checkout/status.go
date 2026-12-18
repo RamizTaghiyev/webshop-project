@@ -26,10 +26,19 @@ type OrderItem struct {
 	ProductID      string `json:"product_id"`
 	Name           string `json:"name"`
 	UnitPriceMinor int64  `json:"unit_price_minor"`
+	// Download is the item's download link; null unless the order is PAID.
+	Download *Download `json:"download"`
+}
+
+// Download is a link to GET /api/downloads/{token}, which lists the files.
+type Download struct {
+	URL           string    `json:"url"`
+	ExpiresAt     time.Time `json:"expires_at"`
+	DownloadsLeft int32     `json:"downloads_left"`
 }
 
 // GET /api/orders/{id}: the success page calls this after Pay Station sends the
-// buyer back. A PENDING order is checked with Xsolla first, so a payment shows
+// buyer back. A PAID order lists a download link for each item. A PENDING order is checked with Xsolla first, so a payment shows
 // up at once instead of at the next sweeper run.
 func (h *Handler) handleGetOrder(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -59,8 +68,27 @@ func (h *Handler) handleGetOrder(w http.ResponseWriter, r *http.Request) {
 		ID: o.ID, Status: o.Status, TotalMinor: o.TotalMinor, Currency: o.Currency,
 		ExpiresAt: o.ExpiresAt, PaidAt: httpx.NullTime(o.PaidAt), Items: make([]OrderItem, 0, len(items)),
 	}
-	for _, it := range items {
-		out.Items = append(out.Items, OrderItem{ProductID: it.ProductID, Name: it.ProductName, UnitPriceMinor: it.UnitPriceMinor})
+	links := map[string]*Download{} // by order item id
+	if o.Status == db.OrderPaid {
+		grants, err := h.q.ListOrderDownloads(ctx, id)
+		if err != nil {
+			httpx.ServerError(w, "list order downloads", err)
+			return
+		}
+		for _, g := range grants {
+			links[g.OrderItemID] = &Download{
+				URL: h.downloadURL(g.ID), ExpiresAt: g.ExpiresAt,
+				DownloadsLeft: max(g.MaxDownloads-g.DownloadCount, 0),
+			}
+		}
 	}
+	for _, it := range items {
+		out.Items = append(out.Items, OrderItem{
+			ProductID: it.ProductID, Name: it.ProductName, UnitPriceMinor: it.UnitPriceMinor, Download: links[it.ID],
+		})
+	}
+	// The links are bearer secrets: keep them out of caches and Referer headers.
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
 	httpx.WriteJSON(w, http.StatusOK, out)
 }

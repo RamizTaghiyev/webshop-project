@@ -63,7 +63,7 @@ func (q *Queries) CreateOrderItem(ctx context.Context, arg CreateOrderItemParams
 }
 
 const getOrder = `-- name: GetOrder :one
-SELECT id, email, status, total_minor, currency, payment_order_id, expires_at, paid_at, created_at, updated_at, provider_status FROM orders WHERE id = ?
+SELECT id, email, status, total_minor, currency, payment_order_id, expires_at, paid_at, created_at, updated_at, provider_status, delivery_email_sent_at FROM orders WHERE id = ?
 `
 
 func (q *Queries) GetOrder(ctx context.Context, id string) (Order, error) {
@@ -81,12 +81,13 @@ func (q *Queries) GetOrder(ctx context.Context, id string) (Order, error) {
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.ProviderStatus,
+		&i.DeliveryEmailSentAt,
 	)
 	return i, err
 }
 
 const getOrderForUpdate = `-- name: GetOrderForUpdate :one
-SELECT id, email, status, total_minor, currency, payment_order_id, expires_at, paid_at, created_at, updated_at, provider_status FROM orders WHERE id = ? FOR UPDATE
+SELECT id, email, status, total_minor, currency, payment_order_id, expires_at, paid_at, created_at, updated_at, provider_status, delivery_email_sent_at FROM orders WHERE id = ? FOR UPDATE
 `
 
 func (q *Queries) GetOrderForUpdate(ctx context.Context, id string) (Order, error) {
@@ -104,6 +105,7 @@ func (q *Queries) GetOrderForUpdate(ctx context.Context, id string) (Order, erro
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.ProviderStatus,
+		&i.DeliveryEmailSentAt,
 	)
 	return i, err
 }
@@ -144,7 +146,7 @@ func (q *Queries) ListOrderItems(ctx context.Context, orderID string) ([]OrderIt
 }
 
 const listOrdersToPoll = `-- name: ListOrdersToPoll :many
-SELECT id, email, status, total_minor, currency, payment_order_id, expires_at, paid_at, created_at, updated_at, provider_status FROM orders
+SELECT id, email, status, total_minor, currency, payment_order_id, expires_at, paid_at, created_at, updated_at, provider_status, delivery_email_sent_at FROM orders
 WHERE payment_order_id IS NOT NULL
   AND (status = 'PENDING' OR (status IN ('EXPIRED', 'PAID') AND expires_at > ?))
 ORDER BY expires_at
@@ -179,6 +181,7 @@ func (q *Queries) ListOrdersToPoll(ctx context.Context, arg ListOrdersToPollPara
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.ProviderStatus,
+			&i.DeliveryEmailSentAt,
 		); err != nil {
 			return nil, err
 		}

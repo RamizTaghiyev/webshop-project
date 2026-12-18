@@ -64,17 +64,18 @@ type DownloadGrant struct {
 }
 
 type Order struct {
-	ID             string
-	Email          string
-	Status         string
-	TotalMinor     int64
-	Currency       string
-	PaymentOrderID sql.NullString
-	ExpiresAt      time.Time
-	PaidAt         sql.NullTime
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
-	ProviderStatus sql.NullString
+	ID                  string
+	Email               string
+	Status              string
+	TotalMinor          int64
+	Currency            string
+	PaymentOrderID      sql.NullString
+	ExpiresAt           time.Time
+	PaidAt              sql.NullTime
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
+	ProviderStatus      sql.NullString
+	DeliveryEmailSentAt sql.NullTime
 }
 
 type OrderItem struct {

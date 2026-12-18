@@ -156,3 +156,27 @@ func TestParseAmount(t *testing.T) {
 		}
 	}
 }
+
+func TestFormatAmount(t *testing.T) {
+	for _, tt := range []struct {
+		minor    int64
+		currency string
+		want     string
+	}{
+		{1200, "USD", "12.00 USD"},
+		{5, "EUR", "0.05 EUR"},
+		{500, "JPY", "500 JPY"},
+		{1250, "KWD", "1.250 KWD"},
+		{-199, "USD", "-1.99 USD"},
+	} {
+		if got := FormatAmount(tt.minor, tt.currency); got != tt.want {
+			t.Errorf("FormatAmount(%d, %s) = %q, want %q", tt.minor, tt.currency, got, tt.want)
+		}
+		if tt.minor >= 0 {
+			amount, _, _ := strings.Cut(tt.want, " ")
+			if back, err := parseAmount(amount, tt.currency); err != nil || back != tt.minor {
+				t.Errorf("parseAmount(%q) = %d, %v", amount, back, err)
+			}
+		}
+	}
+}

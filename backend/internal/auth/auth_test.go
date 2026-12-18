@@ -52,3 +52,17 @@ func TestTokens(t *testing.T) {
 		t.Fatal("bad uuid")
 	}
 }
+
+func TestDownloadToken(t *testing.T) {
+	a, b := []byte("secret-a"), []byte("secret-b")
+	tok := DownloadToken(a, "grant-1")
+	if tok != DownloadToken(a, "grant-1") {
+		t.Fatal("same secret and grant gave different tokens")
+	}
+	if tok == DownloadToken(b, "grant-1") || tok == DownloadToken(a, "grant-2") {
+		t.Fatal("token does not depend on both the secret and the grant id")
+	}
+	if !regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`).MatchString(tok) {
+		t.Fatalf("token %q is not 32 bytes of base64url", tok)
+	}
+}

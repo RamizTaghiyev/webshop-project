@@ -1,4 +1,4 @@
-# Local stack: MySQL -> migrations -> Go API.
+# Local stack: MySQL -> migrations -> Go API, plus Mailpit (catches the shop's emails).
 # Usage: cp .env.example .env (fill it in), then `docker compose up --build`.
 
 services:
@@ -39,12 +39,23 @@ services:
       - "up"
     restart: "no"
 
+  # Mailpit: a fake SMTP server for development. It delivers nothing; every email
+  # lands in its web inbox at http://localhost:8025.
+  mailpit:
+    image: axllent/mailpit:v1.35
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${MAILPIT_SMTP_PORT:-1025}:1025" # SMTP, for `go run .` on the host
+      - "127.0.0.1:${MAILPIT_UI_PORT:-8025}:8025" # web inbox
+
   backend:
     build: ./backend
     restart: unless-stopped
     depends_on:
       migrate:
         condition: service_completed_successfully
+      mailpit:
+        condition: service_started
     environment:
       PORT: "8080"
       DB_HOST: db
@@ -60,6 +71,13 @@ services:
       XSOLLA_PROJECT_ID: ${XSOLLA_PROJECT_ID-44056}
       XSOLLA_SANDBOX: ${XSOLLA_SANDBOX:-true}
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:5173}
+      DOWNLOAD_SECRET: ${DOWNLOAD_SECRET:?set DOWNLOAD_SECRET in .env}
+      DOWNLOAD_TTL: ${DOWNLOAD_TTL:-168h}
+      DOWNLOAD_MAX: ${DOWNLOAD_MAX:-5}
+      # Inside compose the mail server is the mailpit service, whatever .env says for the host.
+      SMTP_HOST: mailpit
+      SMTP_PORT: "1025"
+      MAIL_FROM: ${MAIL_FROM:-shop@localhost}
     ports:
       - "127.0.0.1:${BACKEND_PORT:-8080}:8080"
     volumes:

@@ -175,6 +175,32 @@ Open the returned `checkout_url` (sandbox Pay Station) and pay with one of Xsoll
 `curl localhost:8080/api/orders/<order_id>`, the order is PAID. The success page itself (`/checkout/success`) comes
 with the frontend (Milestone 6).
 
+## Delivery (download links and email)
+
+When an order becomes **PAID**, each item gets a **download link**. A link works for `DOWNLOAD_TTL` (default 7 days)
+and `DOWNLOAD_MAX` downloads (default 5), and only while the order stays PAID: a refund turns it off. The link's
+token is an HMAC of the grant id under `DOWNLOAD_SECRET`; only its sha256 is stored. Keep the secret stable: a new one
+breaks every link already sent. Without it the server picks a random one at startup and logs a warning.
+
+| Endpoint | Notes |
+|---|---|
+| `GET /api/orders/{id}` | For a PAID order each item has `download: {url, expires_at, downloads_left}` (otherwise `null`). |
+| `GET /api/downloads/{token}` | What the link gives: `{product_id, name, expires_at, downloads_left, files: [{id, filename, size, url}]}`. Only READY files with access `PURCHASE_REQUIRED`. Not counted. |
+| `GET /api/downloads/{token}/files/{file_id}` | The file, as an attachment. Counts one download; a resumed download (`Range` not starting at 0) and `HEAD` don't. **404** unknown link or file, **403** order not paid / refunded, **410** expired or used up. |
+
+The sweeper also emails each newly paid order its links (once; retried at the next run if sending fails). Settings:
+`SMTP_HOST`, `SMTP_PORT` (default 1025), `SMTP_USER`, `SMTP_PASSWORD` (login only if a user is set; STARTTLS when the
+server offers it), `MAIL_FROM` (default `shop@localhost`). With `SMTP_HOST` empty the email is only written to the log.
+
+In development the emails go to **Mailpit**, a fake mail server that delivers nothing and shows every message in a web
+inbox:
+
+```sh
+docker compose up -d mailpit          # SMTP on 127.0.0.1:1025, inbox at http://localhost:8025
+```
+
+The compose backend always sends to its `mailpit` service; for `go run .` set `SMTP_HOST=127.0.0.1`.
+
 ## sqlc
 Queries live in `backend/db/queries/*.sql`; the schema is read from the migrations. After changing either, regenerate
 (the generated code in `internal/db` is committed):

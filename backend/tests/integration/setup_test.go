@@ -45,7 +45,7 @@ func newTestHandler(t *testing.T, conn *sql.DB) http.Handler {
 		Auth:    config.Auth{SessionTTL: time.Hour},
 		Storage: config.Storage{MaxFileBytes: 1 << 20, MaxImageBytes: 256 << 10},
 	}
-	return api.NewServer(conn, cfg, store, nil).Handler()
+	return api.NewServer(conn, cfg, store, nil, nil).Handler()
 }
 
 // newTestDB creates a throwaway database with the migrations and the dev seed applied.
