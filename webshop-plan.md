@@ -34,7 +34,7 @@ The block most likely came from the unclear buying flow. That flow is now decide
 | ✅ Done         | Milestone 4: sales + Stripe Checkout (orders, stock holds, webhooks, sweeper): PR #5                  |
 | ✅ Done         | Milestone 4b: Stripe → Xsolla demo (catalog import, Pay Station, status polling): PR #6                |
 | ✅ Done         | Milestone 5: delivery (download links, email, Mailpit): PR #8                                          |
-| 🔄 In progress | Milestone 5b: backend cleanup and review (findings in `backend-review.md`)                            |
+| ✅ Done         | Milestone 5b: backend cleanup and review (`backend-review.md`): PR #10                                 |
 | ❌ Missing      | Real frontend                                                                                          |
 
 ---
@@ -51,7 +51,7 @@ One milestone ≈ one branch / PR.
 | 4  | Sales + Stripe           | Orders, stock reservation, Checkout Session, webhooks                   | ✅ |
 | 4b | Stripe → Xsolla (demo)   | Remove Stripe; import the Xsolla demo catalog, Pay Station checkout, status polling | ✅ |
 | 5  | Delivery                 | Download links, delivery email (success page → M6)                      | ✅ |
-| 5b | Backend cleanup & review | Polling fixes, efficiency, faster tests, housekeeping (see backend-review.md) | 🔄 |
+| 5b | Backend cleanup & review | Polling fixes, efficiency, faster tests, housekeeping (see backend-review.md) | ✅ |
 | 6  | Frontend                 | Storefront, cart, checkout redirect, admin panel                        | 🟡 mock UI |
 | 7  | Portfolio polish         | CI, README, rate limiting, optional deploy                              | ⬜ |
 
@@ -139,7 +139,7 @@ Findings, evidence and proposed fixes: `backend-review.md`. Say "review backend"
 - [x] B. Efficiency: `InterpolateParams`, a timeout on the image import client, `Sync()` before rename.
 - [x] C. Tests: run in parallel, cheap bcrypt in tests, explain the 124 s import-test outlier (Docker Desktop disk stalls, see backend-review.md).
 - [x] D. Housekeeping: delete expired sessions, top-level `PUBLIC_BASE_URL`, `internal/money`, absolute download URLs, shared test helpers, CLAUDE.md.
-- [ ] PR opened and merged.
+- [x] PR opened and merged (#10).
 
 ### Milestone 6: Frontend (Vite + React + TS + Tailwind)
 - [x] Mock storefront UI (layout, product cards, sidebar filters)
