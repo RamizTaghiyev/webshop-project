@@ -37,9 +37,14 @@ type Download struct {
 	DownloadsLeft int32     `json:"downloads_left"`
 }
 
+// getPollEvery is how often GET /api/orders/{id} may ask Xsolla about one order:
+// the success page reloads it every few seconds, and anyone can call it.
+const getPollEvery = 5 * time.Second
+
 // GET /api/orders/{id}: the success page calls this after Pay Station sends the
-// buyer back. A PAID order lists a download link for each item. A PENDING order is checked with Xsolla first, so a payment shows
-// up at once instead of at the next sweeper run.
+// buyer back. A PAID order lists a download link for each item. A PENDING order
+// is checked with Xsolla first (unless it was checked in the last getPollEvery),
+// so a payment shows up at once instead of at the next sweeper run.
 func (h *Handler) handleGetOrder(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	id := r.PathValue("id")
@@ -48,7 +53,7 @@ func (h *Handler) handleGetOrder(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, "get order", err)
 		return
 	}
-	if o.Status == db.OrderPending {
+	if o.Status == db.OrderPending && !(o.ProviderCheckedAt.Valid && time.Since(o.ProviderCheckedAt.Time) < getPollEvery) {
 		pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), providerTimeout)
 		err := h.pollOrder(pctx, o)
 		cancel()

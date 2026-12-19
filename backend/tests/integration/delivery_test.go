@@ -37,21 +37,23 @@ func newDeliveryServer(t *testing.T, conn *sql.DB, pay payments.Provider, mailer
 		t.Fatal(err)
 	}
 	cfg := config.Config{
-		Auth:     config.Auth{SessionTTL: time.Hour},
-		Xsolla:   config.Xsolla{PublicBaseURL: shopURL},
-		Delivery: config.Delivery{Secret: "test-secret", TTL: time.Hour, MaxDownloads: testMaxDown},
+		PublicBaseURL: shopURL,
+		Auth:          config.Auth{SessionTTL: time.Hour},
+		Delivery:      config.Delivery{Secret: "test-secret", TTL: time.Hour, MaxDownloads: testMaxDown},
 	}
 	return api.NewServer(conn, cfg, store, pay, mailer), store
 }
 
 func TestDeliveryIntegration(t *testing.T) {
+	t.Parallel() // each test has its own database
 	conn := newTestDB(t)
 	ctx := context.Background()
 	fake := &payments.Fake{}
 	mailer := &mail.Fake{}
 	srv, store := newDeliveryServer(t, conn, fake, mailer)
-	q := db.New(conn)
-	a := authHarness{t: t, conn: conn, h: srv.Handler()}
+	oh := newOrderHarness(t, conn, srv, fake)
+	a := oh.authHarness
+	buy, providerID, poll, pay := oh.buy, oh.providerID, oh.poll, oh.pay
 
 	// addFile stores content as a file of the product and returns its id.
 	addFile := func(productID, name, access, status string, content []byte) string {
@@ -76,34 +78,6 @@ func TestDeliveryIntegration(t *testing.T) {
 	pendingFile := addFile(seedTree, "next.zip", db.AccessPurchaseRequired, db.FilePending, []byte("not ready"))
 	shipFile := addFile(seedShip, "ship.zip", db.AccessPurchaseRequired, db.FileReady, []byte("ship model"))
 
-	buy := func(ids ...string) string {
-		t.Helper()
-		rec := a.do("POST", checkoutURL, checkoutBody("buyer@example.com", ids...), "")
-		a.expect(rec, 201, "checkout")
-		return decode[checkout.Response](t, rec).OrderID
-	}
-	providerID := func(orderID string) string {
-		t.Helper()
-		o, err := q.GetOrder(ctx, orderID)
-		if err != nil || !o.PaymentOrderID.Valid {
-			t.Fatalf("order %s: payment order id %+v, err %v", orderID, o.PaymentOrderID, err)
-		}
-		return o.PaymentOrderID.String
-	}
-	poll := func() {
-		t.Helper()
-		if failed, err := srv.PollOrders(ctx, time.Now()); err != nil || failed != 0 {
-			t.Fatalf("poll: %d failed, err %v", failed, err)
-		}
-	}
-	pay := func(orderID string) {
-		t.Helper()
-		fake.SetStatus(providerID(orderID), payments.StatusPaid)
-		poll()
-		if st := orderStatus(t, conn, orderID); st != db.OrderPaid {
-			t.Fatalf("order %s = %s after payment", orderID, st)
-		}
-	}
 	grantCount := func(orderID string) int {
 		t.Helper()
 		var n int
@@ -152,7 +126,7 @@ func TestDeliveryIntegration(t *testing.T) {
 		return rec
 	}
 
-	order := buy(seedTree, seedShip)
+	order := buy(seedTree, seedShip).OrderID
 
 	t.Run("pending order has no links", func(t *testing.T) {
 		o, _ := getOrder(order)
@@ -219,7 +193,7 @@ func TestDeliveryIntegration(t *testing.T) {
 		g := decode[delivery.Grant](t, rec)
 		if g.ProductID != seedTree || g.DownloadsLeft != testMaxDown || len(g.Files) != 1 ||
 			g.Files[0].ID != treeFile || g.Files[0].Filename != "tree.zip" || g.Files[0].Size != uint64(len(treeContent)) ||
-			g.Files[0].URL != dl[seedTree]+"/files/"+treeFile {
+			g.Files[0].URL != shopURL+dl[seedTree]+"/files/"+treeFile { // absolute, like the order page
 			t.Fatalf("grant = %+v", g)
 		}
 		if countOf(dl[seedTree]) != 0 {
@@ -273,7 +247,7 @@ func TestDeliveryIntegration(t *testing.T) {
 	})
 
 	t.Run("expired link", func(t *testing.T) {
-		o := buy(seedTree)
+		o := buy(seedTree).OrderID
 		fake.SetStatus(providerID(o), payments.StatusPaid)
 		if st, _ := getOrder(o); st.Status != db.OrderPaid { // the success page finishes the order too
 			t.Fatalf("order = %+v", st)
@@ -289,7 +263,7 @@ func TestDeliveryIntegration(t *testing.T) {
 	})
 
 	t.Run("late payment gets grants", func(t *testing.T) {
-		o := buy(seedProd4)
+		o := buy(seedProd4).OrderID
 		fake.SetStatus(providerID(o), payments.StatusCanceled)
 		poll()
 		if st := orderStatus(t, conn, o); st != db.OrderExpired {
@@ -305,7 +279,7 @@ func TestDeliveryIntegration(t *testing.T) {
 	})
 
 	t.Run("concurrent downloads can't pass the limit", func(t *testing.T) {
-		o := buy(seedTree)
+		o := buy(seedTree).OrderID
 		pay(o)
 		link := links(o)[seedTree]
 		if _, err := conn.Exec("UPDATE download_grants SET max_downloads = 1 WHERE token_hash = ?",
@@ -341,7 +315,7 @@ func TestDeliveryIntegration(t *testing.T) {
 	var oldOrder string
 	t.Run("delivery email is retried after a failure", func(t *testing.T) {
 		// An order paid longer ago than the link TTL gets no email.
-		oldOrder = buy(seedProd6)
+		oldOrder = buy(seedProd6).OrderID
 		pay(oldOrder)
 		if _, err := conn.Exec("UPDATE orders SET paid_at = ? WHERE id = ?", time.Now().UTC().Add(-2*time.Hour), oldOrder); err != nil {
 			t.Fatal(err)
@@ -397,7 +371,7 @@ func TestDeliveryIntegration(t *testing.T) {
 
 	t.Run("refund turns the links off", func(t *testing.T) {
 		fake.SetStatus(providerID(order), payments.StatusCanceled)
-		poll()
+		oh.pollLater() // PAID orders are polled again after a back-off
 		if st := orderStatus(t, conn, order); st != db.OrderRefunded {
 			t.Fatalf("order = %s", st)
 		}

@@ -84,7 +84,9 @@ Target: about 30 s for the package.
 
 ## Decision
 
-**Not decided yet (2026-12-18).** The scope question, asked again by "review backend":
+**Decided 2026-12-19:** A. Polling fixes, B. Efficiency, C. Faster test suite, D. Housekeeping (all four). The user added: analyze carefully, keep the existing functionality, and add nothing unnecessary.
+
+The scope question, as asked:
 
 > I reviewed the backend (about 8k lines) and grouped what I found. Which groups should go into this cleanup round? (Rate limiting and CI stay in Milestone 7.)
 
@@ -94,3 +96,14 @@ Target: about 30 s for the package.
 | B. Efficiency | MySQL connection option interpolateParams: each query takes 1 network round trip instead of 3. The catalog image import gets an HTTP client with a timeout. Uploaded files are flushed to disk (fsync) before they're renamed into place. |
 | C. Faster test suite | Integration tests ~2.5 min → ~30 s: run them in parallel (each already has its own database), use a cheap password-hashing cost in tests, and find out why the import test took 124 s in the full run but 10 s alone. |
 | D. Housekeeping | Sweeper deletes expired admin sessions; PUBLIC_BASE_URL becomes a top-level setting; a small money package for amounts; the file list on a download link returns full URLs; shared test helpers; CLAUDE.md updated for delivery and mail. |
+
+### Outcome (2026-12-19, branch `feature/backend-cleanup`)
+
+All four groups are implemented. Where the result differs from the proposal:
+
+- **A.** As proposed: migration `000006` (`orders.provider_checked_at` + index), back-off 5 min for the first hour after the hold then 30 min, 4 workers with 10 s per poll (also for the sweeper's last look before a release), and the 5 s throttle on `GET /api/orders/{id}`. New `TestSweeperIntegration` covers starvation, both back-off steps and the throttle. Each of those tests was checked to fail against the old code.
+- **B2.** The import already extended its write deadline; only the client timeout (20 s) was missing.
+- **C1/C2.** Test runs: 45 s → ~31 s without `-race`, 151 s → ~31 s with `-race`.
+- **C3.** Not a lock held by a test connection. During a stalled run, all six test databases sat for ~5 min in migration DDL (`ALTER TABLE … ADD FULLTEXT INDEX`: "committing alter table to storage engine"). `performance_schema` shows single file I/O waits of 79 s (data file), 76 s (temp file), 74 s (redo log) and 27 s (binlog). The disk under the Docker Desktop VM stalls; the 308 s metadata-lock wait is a statement queued behind the stuck DDL. It is intermittent (2 of 9 parallel runs that day; also seen on a sequential run in the original review). Closing pools before the drop would not help, so nothing was added for it.
+- **D2.** `PUBLIC_BASE_URL` is now `Config.PublicBaseURL`. `checkout.Delivery` stays: it holds the resolved secret (random fallback) and the mailer, which `config.Delivery` doesn't have, so merging them would only move code around.
+- **D5.** `orderHarness` in `setup_test.go` (`buy`, `providerID`, `poll`, `pollAt`, `pollLater`, `pay`).

@@ -16,7 +16,7 @@ import (
 	"github.com/RamizTaghiyev/webshop-project/backend/internal/auth"
 	"github.com/RamizTaghiyev/webshop-project/backend/internal/db"
 	"github.com/RamizTaghiyev/webshop-project/backend/internal/mail"
-	"github.com/RamizTaghiyev/webshop-project/backend/internal/payments"
+	"github.com/RamizTaghiyev/webshop-project/backend/internal/money"
 )
 
 const emailBatch = 100
@@ -106,7 +106,7 @@ func (h *Handler) deliveryMessage(ctx context.Context, orderID string) (mail.Mes
 		return mail.Message{}, fmt.Errorf("order has no download grants")
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "Thank you for your order!\n\nOrder: %s\nTotal: %s\n\n", o.ID, payments.FormatAmount(o.TotalMinor, o.Currency))
+	fmt.Fprintf(&b, "Thank you for your order!\n\nOrder: %s\nTotal: %s\n\n", o.ID, money.Format(o.TotalMinor, o.Currency))
 	fmt.Fprintf(&b, "Your downloads (each link works %d times, until %s):\n",
 		grants[0].MaxDownloads, grants[0].ExpiresAt.UTC().Format("2 Jan 2006 15:04 UTC"))
 	for _, g := range grants {

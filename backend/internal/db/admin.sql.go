@@ -60,6 +60,20 @@ func (q *Queries) CreateAdminSession(ctx context.Context, arg CreateAdminSession
 	return err
 }
 
+const deleteExpiredSessions = `-- name: DeleteExpiredSessions :execrows
+DELETE FROM admin_sessions WHERE expires_at < ?
+`
+
+// DeleteExpiredSessions removes sessions that expired before the cutoff
+// (revoked ones too, once expired). The sweeper calls it.
+func (q *Queries) DeleteExpiredSessions(ctx context.Context, expiresAt time.Time) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteExpiredSessions, expiresAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const deleteStaleSessions = `-- name: DeleteStaleSessions :exec
 DELETE FROM admin_sessions
 WHERE expires_at < CURRENT_TIMESTAMP - INTERVAL 7 DAY

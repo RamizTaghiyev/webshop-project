@@ -53,7 +53,7 @@ func main() {
 	if x := cfg.Xsolla; x.ProjectID != "" {
 		pay = payments.NewXsolla(payments.XsollaConfig{
 			ProjectID: x.ProjectID, Sandbox: x.Sandbox, APIURL: x.APIURL,
-			ReturnURL: strings.TrimRight(x.PublicBaseURL, "/") + "/checkout/success?order_id={order_id}",
+			ReturnURL: strings.TrimRight(cfg.PublicBaseURL, "/") + "/checkout/success?order_id={order_id}",
 		})
 		log.Printf("payments: xsolla project %s (sandbox %v)", x.ProjectID, x.Sandbox)
 	} else {
@@ -69,7 +69,8 @@ func main() {
 	}
 	apiServer := api.NewServer(conn, cfg, store, pay, mailer)
 
-	// The sweeper polls Xsolla for payments and releases stock held by checkouts that were never paid.
+	// The sweeper polls Xsolla for payments, releases stock held by checkouts that were never paid,
+	// sends delivery emails and deletes expired admin sessions.
 	sweepCtx, stopSweeper := context.WithCancel(context.Background())
 	defer stopSweeper()
 	go apiServer.RunSweeper(sweepCtx, time.Minute)

@@ -90,6 +90,11 @@ func (l *Local) Save(key string, r io.Reader, maxBytes int64) (Saved, error) {
 	if n == 0 {
 		return Saved{}, ErrEmpty
 	}
+	// Flush to disk before the rename, so a crash can't leave an empty or partial
+	// file under a valid key.
+	if err := tmp.Sync(); err != nil {
+		return Saved{}, err
+	}
 	if err := tmp.Close(); err != nil {
 		return Saved{}, err
 	}

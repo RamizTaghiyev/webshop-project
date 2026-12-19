@@ -11,6 +11,7 @@ import (
 )
 
 func TestXsollaImportIntegration(t *testing.T) {
+	t.Parallel() // each test has its own database
 	conn := newTestDB(t)
 	ctx := context.Background()
 	fake := &payments.Fake{Items: []payments.CatalogItem{

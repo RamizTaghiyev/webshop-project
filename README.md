@@ -146,17 +146,21 @@ Xsolla's order status instead.
 |---|---|
 | `POST /api/admin/xsolla/import` | Admin. Copies the Xsolla catalog (real-money items) into our products: new SKUs become **DRAFT** products (type "Xsolla items", stock 0, image downloaded as the primary preview); SKUs we already have get Xsolla's current name, texts and price. Safe to re-run. Returns `{created, updated, items}`. |
 | `POST /api/checkout` | `{"email": "...", "product_ids": ["..."]}` (1–20 products, one copy each, one currency). Holds one copy of each for **30 minutes** and returns **201** `{order_id, checkout_url, expires_at}`: send the buyer to `checkout_url`. **404** unknown/unpublished product, **409** out of stock / no SKU / Xsolla's price differs from ours (re-import), **502** Xsolla unreachable (nothing stays held), **503** payments off. |
-| `GET /api/orders/{id}` | The buyer's order: `{id, status, total_minor, currency, expires_at, paid_at, items}` (no email). A PENDING order is checked with Xsolla first, so the success page sees a payment at once. |
+| `GET /api/orders/{id}` | The buyer's order: `{id, status, total_minor, currency, expires_at, paid_at, items}` (no email). A PENDING order is checked with Xsolla first (at most every 5 s per order), so the success page sees a payment at once. |
 
 Behind the scenes a sweeper runs every minute:
 - It polls Xsolla for orders whose payment may still change. Paid → order **PAID**, held copies become sold.
   Cancelled or expired → **EXPIRED**, copies released. A refund of a paid order → **REFUNDED**.
+  PENDING orders are polled every run; EXPIRED and PAID orders (for 24 h after their hold) every 5 minutes for the
+  first hour, then every 30 minutes. The orders checked longest ago go first, four at a time.
 - It releases orders still PENDING 5 minutes after their hold ended.
 - A payment that arrives after the hold ended sells the copies again if any are left; if not, it logs a `WARNING` for
   a manual refund.
+- It sends delivery emails and deletes admin sessions that expired more than a day ago.
 
 Settings: `XSOLLA_PROJECT_ID` (default `44056`; set it empty to turn checkout off), `XSOLLA_SANDBOX` (default `true`),
-`PUBLIC_BASE_URL` (the storefront, where Pay Station sends the buyer back: `/checkout/success?order_id=…`).
+`PUBLIC_BASE_URL` (the storefront, where Pay Station sends the buyer back: `/checkout/success?order_id=…`; download
+links use it too).
 
 ### Try it (sandbox, no account needed)
 ```sh
@@ -185,7 +189,7 @@ breaks every link already sent. Without it the server picks a random one at star
 | Endpoint | Notes |
 |---|---|
 | `GET /api/orders/{id}` | For a PAID order each item has `download: {url, expires_at, downloads_left}` (otherwise `null`). |
-| `GET /api/downloads/{token}` | What the link gives: `{product_id, name, expires_at, downloads_left, files: [{id, filename, size, url}]}`. Only READY files with access `PURCHASE_REQUIRED`. Not counted. |
+| `GET /api/downloads/{token}` | What the link gives: `{product_id, name, expires_at, downloads_left, files: [{id, filename, size, url}]}` (`url` is absolute, under `PUBLIC_BASE_URL`). Only READY files with access `PURCHASE_REQUIRED`. Not counted. |
 | `GET /api/downloads/{token}/files/{file_id}` | The file, as an attachment. Counts one download; a resumed download (`Range` not starting at 0) and `HEAD` don't. **404** unknown link or file, **403** order not paid / refunded, **410** expired or used up. |
 
 The sweeper also emails each newly paid order its links (once; retried at the next run if sending fails). Settings:

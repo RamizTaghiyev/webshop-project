@@ -14,12 +14,15 @@ import (
 )
 
 type Config struct {
-	Port     string
-	DB       DB
-	Auth     Auth
-	Storage  Storage
-	Xsolla   Xsolla
-	Delivery Delivery
+	Port string
+	// PublicBaseURL is the storefront's address (PUBLIC_BASE_URL, default
+	// http://localhost:5173): the return URL after paying and the download links.
+	PublicBaseURL string
+	DB            DB
+	Auth          Auth
+	Storage       Storage
+	Xsolla        Xsolla
+	Delivery      Delivery
 }
 
 // Delivery configures what a buyer gets after paying: download links and the email.
@@ -56,9 +59,6 @@ type Xsolla struct {
 	Sandbox bool
 	// APIURL is the Catalog API base (XSOLLA_API_URL, default https://store.xsolla.com/api).
 	APIURL string
-	// PublicBaseURL is the storefront's address, for the return URL after paying
-	// (PUBLIC_BASE_URL, default http://localhost:5173).
-	PublicBaseURL string
 }
 
 // Storage configures uploads.
@@ -90,7 +90,8 @@ type DB struct {
 // Load reads the config from the environment, with local-dev defaults.
 func Load() (Config, error) {
 	c := Config{
-		Port: envOr("PORT", "8080"),
+		Port:          envOr("PORT", "8080"),
+		PublicBaseURL: envOr("PUBLIC_BASE_URL", "http://localhost:5173"),
 		DB: DB{
 			Host:     envOr("DB_HOST", "127.0.0.1"),
 			Port:     envOr("DB_PORT", "3306"),
@@ -105,10 +106,9 @@ func Load() (Config, error) {
 			MaxImageBytes: 10 << 20,
 		},
 		Xsolla: Xsolla{
-			ProjectID:     "44056",
-			Sandbox:       true,
-			APIURL:        envOr("XSOLLA_API_URL", "https://store.xsolla.com/api"),
-			PublicBaseURL: envOr("PUBLIC_BASE_URL", "http://localhost:5173"),
+			ProjectID: "44056",
+			Sandbox:   true,
+			APIURL:    envOr("XSOLLA_API_URL", "https://store.xsolla.com/api"),
 		},
 		Delivery: Delivery{
 			Secret:       os.Getenv("DOWNLOAD_SECRET"),
@@ -178,6 +178,8 @@ func Load() (Config, error) {
 
 // DSN returns the go-sql-driver/mysql connection string. The session runs in UTC,
 // so time.Time values (always UTC) are written and read back without a shift.
+// InterpolateParams sends each query with its arguments in one round trip instead
+// of prepare, execute and close; it is safe with utf8mb4.
 func (d DB) DSN() string {
 	cfg := mysql.NewConfig()
 	cfg.User = d.User
@@ -187,6 +189,7 @@ func (d DB) DSN() string {
 	cfg.DBName = d.Name
 	cfg.ParseTime = true
 	cfg.Loc = time.UTC
+	cfg.InterpolateParams = true
 	cfg.Params = map[string]string{"time_zone": "'+00:00'"}
 	return cfg.FormatDSN()
 }

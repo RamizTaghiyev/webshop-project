@@ -32,6 +32,10 @@ const (
 	imageWorkers   = 6
 )
 
+// imageClient fetches catalog images; the timeout stops a hanging image host
+// from holding up the import.
+var imageClient = &http.Client{Timeout: 20 * time.Second}
+
 // ImportResult is the answer of POST /api/admin/xsolla/import.
 type ImportResult struct {
 	Created int            `json:"created"`
@@ -177,7 +181,7 @@ func (h *Handler) importImage(ctx context.Context, productID, url string) error 
 	if err != nil {
 		return err
 	}
-	res, err := http.DefaultClient.Do(req)
+	res, err := imageClient.Do(req)
 	if err != nil {
 		return err
 	}

@@ -39,8 +39,9 @@ VALUES (?, ?, ?, ?, ?, ?);
 -- name: SetOrderPaymentOrder :exec
 UPDATE orders SET payment_order_id = ? WHERE id = ?;
 
+-- SetOrderProviderStatus records what Xsolla reported and when it was asked.
 -- name: SetOrderProviderStatus :exec
-UPDATE orders SET provider_status = ? WHERE id = ?;
+UPDATE orders SET provider_status = ?, provider_checked_at = ? WHERE id = ?;
 
 -- name: GetOrder :one
 SELECT * FROM orders WHERE id = ?;
@@ -79,13 +80,20 @@ UPDATE product_inventory
 SET stock_sold = stock_sold + 1
 WHERE product_id = ? AND stock_total - stock_reserved - stock_sold >= 1;
 
--- ListOrdersToPoll returns orders whose payment Xsolla may still report:
--- PENDING ones, and EXPIRED or PAID ones from the last day (late payments, refunds).
+-- ListOrdersToPoll returns orders whose payment Xsolla may still report: every
+-- PENDING one, and EXPIRED or PAID ones from the last day (late payments, refunds)
+-- once their back-off is over: checked before fast_before while their hold ended
+-- after recent, else before slow_before. Never-checked orders come first, then
+-- the ones checked longest ago, so a full batch can't starve newer orders.
 -- name: ListOrdersToPoll :many
 SELECT * FROM orders
 WHERE payment_order_id IS NOT NULL
-  AND (status = 'PENDING' OR (status IN ('EXPIRED', 'PAID') AND expires_at > sqlc.arg(since)))
-ORDER BY expires_at
+  AND (status = 'PENDING'
+    OR (status IN ('EXPIRED', 'PAID') AND expires_at > sqlc.arg(since)
+      AND (provider_checked_at IS NULL
+        OR provider_checked_at < sqlc.arg(slow_before)
+        OR (expires_at > sqlc.arg(recent) AND provider_checked_at < sqlc.arg(fast_before)))))
+ORDER BY provider_checked_at, expires_at
 LIMIT ?;
 
 -- ListStalePendingOrders returns PENDING orders whose hold ended before the cutoff.

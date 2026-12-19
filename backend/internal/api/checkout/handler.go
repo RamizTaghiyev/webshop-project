@@ -1,7 +1,7 @@
 // Package checkout serves guest checkout through Xsolla Pay Station and the
-// buyer's order status, and runs the sweeper that polls Xsolla for payments,
-// releases stock held by checkouts that were never paid, and emails buyers
-// their download links.
+// buyer's order status, and does the sweeper's order work (api.Server.RunSweeper):
+// it polls Xsolla for payments, releases stock held by checkouts that were never
+// paid, and emails buyers their download links.
 package checkout
 
 import (

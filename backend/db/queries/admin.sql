@@ -41,6 +41,11 @@ WHERE s.token_hash = ?
   AND s.expires_at > CURRENT_TIMESTAMP
   AND a.status = 'ACTIVE';
 
+-- DeleteExpiredSessions removes sessions that expired before the cutoff
+-- (revoked ones too, once expired). The sweeper calls it.
+-- name: DeleteExpiredSessions :execrows
+DELETE FROM admin_sessions WHERE expires_at < ?;
+
 -- name: RevokeSession :exec
 UPDATE admin_sessions SET revoked_at = CURRENT_TIMESTAMP
 WHERE token_hash = ? AND revoked_at IS NULL;
