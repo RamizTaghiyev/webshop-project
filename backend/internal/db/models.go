@@ -76,6 +76,7 @@ type Order struct {
 	UpdatedAt           time.Time
 	ProviderStatus      sql.NullString
 	DeliveryEmailSentAt sql.NullTime
+	ProviderCheckedAt   sql.NullTime
 }
 
 type OrderItem struct {

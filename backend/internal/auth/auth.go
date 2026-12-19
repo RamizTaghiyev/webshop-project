@@ -14,10 +14,11 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-const (
-	// BcryptCost is the work factor for new password hashes.
-	BcryptCost = 12
+// BcryptCost is the work factor for new password hashes. It is a variable only so
+// that tests can make hashing cheap; don't change it elsewhere.
+var BcryptCost = 12
 
+const (
 	MinPasswordLen = 10
 	// MaxPasswordBytes is bcrypt's input limit; longer passwords are rejected, not truncated.
 	MaxPasswordBytes = 72

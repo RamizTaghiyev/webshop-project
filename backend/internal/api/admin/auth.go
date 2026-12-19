@@ -267,3 +267,13 @@ func (h *Handler) handleChangeOwnPassword(w http.ResponseWriter, r *http.Request
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
+
+// expiredSessionKeep is how long an expired session row is kept before the
+// sweeper deletes it.
+const expiredSessionKeep = 24 * time.Hour
+
+// DeleteExpiredSessions deletes the sessions that expired more than
+// expiredSessionKeep before now and returns how many it deleted.
+func (h *Handler) DeleteExpiredSessions(ctx context.Context, now time.Time) (int64, error) {
+	return h.q.DeleteExpiredSessions(ctx, now.Add(-expiredSessionKeep))
+}

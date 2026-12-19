@@ -2,7 +2,7 @@ package checkout
 
 // Order state. Xsolla can't send webhooks for a project we don't own (the demo
 // project), so the shop polls Xsolla's order status: in the background every
-// minute (RunSweeper) and when the buyer looks at the order (GET /api/orders/{id}).
+// minute (api.Server.RunSweeper) and when the buyer looks at the order (GET /api/orders/{id}).
 //
 // Every change runs in a transaction that locks the order row first and only
 // moves an order out of the expected status, so concurrent polls and repeated
@@ -14,6 +14,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/RamizTaghiyev/webshop-project/backend/internal/db"
@@ -29,6 +31,16 @@ const (
 	// late payment for an expired order or a refund of a paid one.
 	pollWindow = 24 * time.Hour
 	pollBatch  = 200
+	// EXPIRED and PAID orders are polled again after pollFast while their hold
+	// ended less than pollFastFor ago, then after pollSlow. PENDING orders are
+	// polled on every run.
+	pollFast    = 5 * time.Minute
+	pollFastFor = time.Hour
+	pollSlow    = 30 * time.Minute
+	// pollWorkers polls run at once, each cut off after pollTimeout, so slow
+	// answers from Xsolla don't hold up the rest of the sweeper.
+	pollWorkers = 4
+	pollTimeout = 10 * time.Second
 )
 
 // finishOrder marks a PENDING order PAID, moves its copies from reserved to sold
@@ -138,8 +150,13 @@ func (h *Handler) pollOrder(ctx context.Context, o db.Order) error {
 	} else if err != nil {
 		return err
 	}
+	checked := db.SetOrderProviderStatusParams{
+		ProviderStatus:    sql.NullString{String: string(st), Valid: true},
+		ProviderCheckedAt: sql.NullTime{Time: time.Now().UTC(), Valid: true},
+		ID:                o.ID,
+	}
 	if o.ProviderStatus.String == string(st) {
-		return nil
+		return h.q.SetOrderProviderStatus(ctx, checked) // nothing new: only note the check
 	}
 	switch {
 	case st.Paid() && o.Status == db.OrderPending:
@@ -169,31 +186,55 @@ func (h *Handler) pollOrder(ctx context.Context, o db.Order) error {
 		}
 		log.Printf("order %s refunded at xsolla", o.ID)
 	}
-	return h.q.SetOrderProviderStatus(ctx, db.SetOrderProviderStatusParams{
-		ProviderStatus: sql.NullString{String: string(st), Valid: true}, ID: o.ID,
-	})
+	return h.q.SetOrderProviderStatus(ctx, checked)
 }
 
-// PollOrders asks Xsolla about every order whose payment may still change and
-// returns how many polls failed (each failure is logged; the next run retries).
-func (h *Handler) PollOrders(ctx context.Context, now time.Time) (failed int, err error) {
+// pollOrderTimeout is pollOrder cut off after pollTimeout.
+func (h *Handler) pollOrderTimeout(ctx context.Context, o db.Order) error {
+	ctx, cancel := context.WithTimeout(ctx, pollTimeout)
+	defer cancel()
+	return h.pollOrder(ctx, o)
+}
+
+// PollOrders asks Xsolla about the orders whose payment may still change and
+// that are due (see ListOrdersToPoll), pollWorkers at a time. It returns how many
+// polls failed (each failure is logged; the next run retries).
+func (h *Handler) PollOrders(ctx context.Context, now time.Time) (int, error) {
 	if h.pay == nil {
 		return 0, nil
 	}
-	orders, err := h.q.ListOrdersToPoll(ctx, db.ListOrdersToPollParams{Since: now.Add(-pollWindow), Limit: pollBatch})
+	orders, err := h.q.ListOrdersToPoll(ctx, db.ListOrdersToPollParams{
+		Since:      now.Add(-pollWindow),
+		Recent:     now.Add(-pollFastFor),
+		FastBefore: sql.NullTime{Time: now.Add(-pollFast), Valid: true},
+		SlowBefore: sql.NullTime{Time: now.Add(-pollSlow), Valid: true},
+		Limit:      pollBatch,
+	})
 	if err != nil {
 		return 0, err
 	}
-	for _, o := range orders {
-		if err := h.pollOrder(ctx, o); err != nil {
-			if ctx.Err() != nil {
-				return failed, ctx.Err()
+	var failed atomic.Int32
+	jobs := make(chan db.Order)
+	var wg sync.WaitGroup
+	for range min(pollWorkers, len(orders)) {
+		wg.Go(func() {
+			for o := range jobs {
+				if ctx.Err() != nil {
+					continue // shutting down: drain the rest
+				}
+				if err := h.pollOrderTimeout(ctx, o); err != nil && ctx.Err() == nil {
+					log.Printf("poll order %s: %v", o.ID, err)
+					failed.Add(1)
+				}
 			}
-			log.Printf("poll order %s: %v", o.ID, err)
-			failed++
-		}
+		})
 	}
-	return failed, nil
+	for _, o := range orders {
+		jobs <- o
+	}
+	close(jobs)
+	wg.Wait()
+	return int(failed.Load()), ctx.Err()
 }
 
 // SweepExpiredOrders releases PENDING orders whose hold ended more than SweepGrace
@@ -210,7 +251,7 @@ func (h *Handler) SweepExpiredOrders(ctx context.Context, now time.Time) (int, e
 		}
 		for _, id := range ids {
 			if o, err := h.q.GetOrder(ctx, id); err == nil {
-				if err := h.pollOrder(ctx, o); err != nil {
+				if err := h.pollOrderTimeout(ctx, o); err != nil {
 					log.Printf("sweeper: poll order %s: %v", id, err)
 				}
 			}
@@ -224,33 +265,6 @@ func (h *Handler) SweepExpiredOrders(ctx context.Context, now time.Time) (int, e
 		}
 		if len(ids) < sweepBatch {
 			return released, nil
-		}
-	}
-}
-
-// RunSweeper polls Xsolla, releases stale holds and sends delivery emails every
-// interval until ctx is cancelled.
-func (h *Handler) RunSweeper(ctx context.Context, every time.Duration) {
-	t := time.NewTicker(every)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-			if _, err := h.PollOrders(ctx, time.Now()); err != nil && ctx.Err() == nil {
-				log.Printf("sweeper: poll: %v", err)
-			}
-			n, err := h.SweepExpiredOrders(ctx, time.Now())
-			if err != nil && ctx.Err() == nil {
-				log.Printf("sweeper: %v", err)
-			}
-			if n > 0 {
-				log.Printf("sweeper: released %d expired order(s)", n)
-			}
-			if _, err := h.SendDeliveryEmails(ctx, time.Now()); err != nil && ctx.Err() == nil {
-				log.Printf("sweeper: delivery emails: %v", err)
-			}
 		}
 	}
 }

@@ -63,7 +63,7 @@ func (q *Queries) CreateOrderItem(ctx context.Context, arg CreateOrderItemParams
 }
 
 const getOrder = `-- name: GetOrder :one
-SELECT id, email, status, total_minor, currency, payment_order_id, expires_at, paid_at, created_at, updated_at, provider_status, delivery_email_sent_at FROM orders WHERE id = ?
+SELECT id, email, status, total_minor, currency, payment_order_id, expires_at, paid_at, created_at, updated_at, provider_status, delivery_email_sent_at, provider_checked_at FROM orders WHERE id = ?
 `
 
 func (q *Queries) GetOrder(ctx context.Context, id string) (Order, error) {
@@ -82,12 +82,13 @@ func (q *Queries) GetOrder(ctx context.Context, id string) (Order, error) {
 		&i.UpdatedAt,
 		&i.ProviderStatus,
 		&i.DeliveryEmailSentAt,
+		&i.ProviderCheckedAt,
 	)
 	return i, err
 }
 
 const getOrderForUpdate = `-- name: GetOrderForUpdate :one
-SELECT id, email, status, total_minor, currency, payment_order_id, expires_at, paid_at, created_at, updated_at, provider_status, delivery_email_sent_at FROM orders WHERE id = ? FOR UPDATE
+SELECT id, email, status, total_minor, currency, payment_order_id, expires_at, paid_at, created_at, updated_at, provider_status, delivery_email_sent_at, provider_checked_at FROM orders WHERE id = ? FOR UPDATE
 `
 
 func (q *Queries) GetOrderForUpdate(ctx context.Context, id string) (Order, error) {
@@ -106,6 +107,7 @@ func (q *Queries) GetOrderForUpdate(ctx context.Context, id string) (Order, erro
 		&i.UpdatedAt,
 		&i.ProviderStatus,
 		&i.DeliveryEmailSentAt,
+		&i.ProviderCheckedAt,
 	)
 	return i, err
 }
@@ -146,22 +148,38 @@ func (q *Queries) ListOrderItems(ctx context.Context, orderID string) ([]OrderIt
 }
 
 const listOrdersToPoll = `-- name: ListOrdersToPoll :many
-SELECT id, email, status, total_minor, currency, payment_order_id, expires_at, paid_at, created_at, updated_at, provider_status, delivery_email_sent_at FROM orders
+SELECT id, email, status, total_minor, currency, payment_order_id, expires_at, paid_at, created_at, updated_at, provider_status, delivery_email_sent_at, provider_checked_at FROM orders
 WHERE payment_order_id IS NOT NULL
-  AND (status = 'PENDING' OR (status IN ('EXPIRED', 'PAID') AND expires_at > ?))
-ORDER BY expires_at
+  AND (status = 'PENDING'
+    OR (status IN ('EXPIRED', 'PAID') AND expires_at > ?
+      AND (provider_checked_at IS NULL
+        OR provider_checked_at < ?
+        OR (expires_at > ? AND provider_checked_at < ?))))
+ORDER BY provider_checked_at, expires_at
 LIMIT ?
 `
 
 type ListOrdersToPollParams struct {
-	Since time.Time
-	Limit int32
+	Since      time.Time
+	SlowBefore sql.NullTime
+	Recent     time.Time
+	FastBefore sql.NullTime
+	Limit      int32
 }
 
-// ListOrdersToPoll returns orders whose payment Xsolla may still report:
-// PENDING ones, and EXPIRED or PAID ones from the last day (late payments, refunds).
+// ListOrdersToPoll returns orders whose payment Xsolla may still report: every
+// PENDING one, and EXPIRED or PAID ones from the last day (late payments, refunds)
+// once their back-off is over: checked before fast_before while their hold ended
+// after recent, else before slow_before. Never-checked orders come first, then
+// the ones checked longest ago, so a full batch can't starve newer orders.
 func (q *Queries) ListOrdersToPoll(ctx context.Context, arg ListOrdersToPollParams) ([]Order, error) {
-	rows, err := q.db.QueryContext(ctx, listOrdersToPoll, arg.Since, arg.Limit)
+	rows, err := q.db.QueryContext(ctx, listOrdersToPoll,
+		arg.Since,
+		arg.SlowBefore,
+		arg.Recent,
+		arg.FastBefore,
+		arg.Limit,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -182,6 +200,7 @@ func (q *Queries) ListOrdersToPoll(ctx context.Context, arg ListOrdersToPollPara
 			&i.UpdatedAt,
 			&i.ProviderStatus,
 			&i.DeliveryEmailSentAt,
+			&i.ProviderCheckedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -429,15 +448,17 @@ func (q *Queries) SetOrderPaymentOrder(ctx context.Context, arg SetOrderPaymentO
 }
 
 const setOrderProviderStatus = `-- name: SetOrderProviderStatus :exec
-UPDATE orders SET provider_status = ? WHERE id = ?
+UPDATE orders SET provider_status = ?, provider_checked_at = ? WHERE id = ?
 `
 
 type SetOrderProviderStatusParams struct {
-	ProviderStatus sql.NullString
-	ID             string
+	ProviderStatus    sql.NullString
+	ProviderCheckedAt sql.NullTime
+	ID                string
 }
 
+// SetOrderProviderStatus records what Xsolla reported and when it was asked.
 func (q *Queries) SetOrderProviderStatus(ctx context.Context, arg SetOrderProviderStatusParams) error {
-	_, err := q.db.ExecContext(ctx, setOrderProviderStatus, arg.ProviderStatus, arg.ID)
+	_, err := q.db.ExecContext(ctx, setOrderProviderStatus, arg.ProviderStatus, arg.ProviderCheckedAt, arg.ID)
 	return err
 }

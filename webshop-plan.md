@@ -34,7 +34,7 @@ The block most likely came from the unclear buying flow. That flow is now decide
 | ✅ Done         | Milestone 4: sales + Stripe Checkout (orders, stock holds, webhooks, sweeper): PR #5                  |
 | ✅ Done         | Milestone 4b: Stripe → Xsolla demo (catalog import, Pay Station, status polling): PR #6                |
 | ✅ Done         | Milestone 5: delivery (download links, email, Mailpit): PR #8                                          |
-| ⬜ Next        | Milestone 5b: backend cleanup and review (findings in `backend-review.md`)                            |
+| ✅ Done         | Milestone 5b: backend cleanup and review (`backend-review.md`): PR #10                                 |
 | ❌ Missing      | Real frontend                                                                                          |
 
 ---
@@ -51,7 +51,7 @@ One milestone ≈ one branch / PR.
 | 4  | Sales + Stripe           | Orders, stock reservation, Checkout Session, webhooks                   | ✅ |
 | 4b | Stripe → Xsolla (demo)   | Remove Stripe; import the Xsolla demo catalog, Pay Station checkout, status polling | ✅ |
 | 5  | Delivery                 | Download links, delivery email (success page → M6)                      | ✅ |
-| 5b | Backend cleanup & review | Polling fixes, efficiency, faster tests, housekeeping (see backend-review.md) | ⬜ |
+| 5b | Backend cleanup & review | Polling fixes, efficiency, faster tests, housekeeping (see backend-review.md) | ✅ |
 | 6  | Frontend                 | Storefront, cart, checkout redirect, admin panel                        | 🟡 mock UI |
 | 7  | Portfolio polish         | CI, README, rate limiting, optional deploy                              | ⬜ |
 
@@ -134,12 +134,12 @@ Details: see section 8.
 ### Milestone 5b: Backend cleanup and review
 Findings, evidence and proposed fixes: `backend-review.md`. Say "review backend" to re-check them and choose the scope.
 - [x] Review the backend; findings in `backend-review.md` (2026-12-18).
-- [ ] Choose the scope ("review backend" re-asks the A–D question).
-- [ ] A. Polling: track the last check per order (migration 000006), back off for PAID/EXPIRED, no starvation, throttle `GET /api/orders/{id}`, poll a few at a time with a timeout.
-- [ ] B. Efficiency: `InterpolateParams`, a timeout on the image import client, `Sync()` before rename.
-- [ ] C. Tests: run in parallel, cheap bcrypt in tests, explain the 124 s import-test outlier.
-- [ ] D. Housekeeping: delete expired sessions, top-level `PUBLIC_BASE_URL`, `internal/money`, absolute download URLs, shared test helpers, CLAUDE.md.
-- [ ] PR opened and merged.
+- [x] Choose the scope: all four groups, A–D (2026-12-19).
+- [x] A. Polling: track the last check per order (migration 000006), back off for PAID/EXPIRED, no starvation, throttle `GET /api/orders/{id}`, poll a few at a time with a timeout.
+- [x] B. Efficiency: `InterpolateParams`, a timeout on the image import client, `Sync()` before rename.
+- [x] C. Tests: run in parallel, cheap bcrypt in tests, explain the 124 s import-test outlier (Docker Desktop disk stalls, see backend-review.md).
+- [x] D. Housekeeping: delete expired sessions, top-level `PUBLIC_BASE_URL`, `internal/money`, absolute download URLs, shared test helpers, CLAUDE.md.
+- [x] PR opened and merged (#10).
 
 ### Milestone 6: Frontend (Vite + React + TS + Tailwind)
 - [x] Mock storefront UI (layout, product cards, sidebar filters)
@@ -394,7 +394,7 @@ Applied with `docker compose exec db mysql` (command documented in the README).
    2. `POST …/payment/cart` with `{"sandbox": true, "settings": {"return_url": PUBLIC_BASE_URL/checkout/success?order_id=…}}` returns the token and Xsolla's order id. The id is saved in `orders.payment_order_id`; if saving fails, the order is released (500), since we couldn't find the payment later.
    3. If the cart total or currency differs from our order, the order is released and the answer is 409 (the demo prices changed: re-import).
    4. Answer: `{order_id, checkout_url: https://sandbox-secure.xsolla.com/paystation4/?token=…, expires_at}`.
-3. **Polling** (`GET …/order/{xsolla id}`, same guest header). The sweeper runs every minute for PENDING orders, and for EXPIRED or PAID orders whose hold ended less than 24 h ago. `GET /api/orders/{id}` also polls a PENDING order at once. `orders.provider_status` stores the last status seen, so each change is handled once:
+3. **Polling** (`GET …/order/{xsolla id}`, same guest header). The sweeper runs every minute for PENDING orders, and for EXPIRED or PAID orders whose hold ended less than 24 h ago, after a back-off (5 min in the first hour after the hold, then 30 min; `orders.provider_checked_at`, M5b). `GET /api/orders/{id}` also polls a PENDING order at once, at most every 5 s. `orders.provider_status` stores the last status seen, so each change is handled once:
 
    | Xsolla | Our order | Result |
    |---|---|---|

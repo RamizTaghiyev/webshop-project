@@ -10,6 +10,7 @@ package integration
 // these tests are skipped.
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -18,16 +19,29 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
+	"golang.org/x/crypto/bcrypt"
 
 	"github.com/RamizTaghiyev/webshop-project/backend/internal/api"
 	"github.com/RamizTaghiyev/webshop-project/backend/internal/api/catalog"
+	"github.com/RamizTaghiyev/webshop-project/backend/internal/api/checkout"
+	"github.com/RamizTaghiyev/webshop-project/backend/internal/auth"
 	"github.com/RamizTaghiyev/webshop-project/backend/internal/config"
+	"github.com/RamizTaghiyev/webshop-project/backend/internal/db"
+	"github.com/RamizTaghiyev/webshop-project/backend/internal/payments"
 	"github.com/RamizTaghiyev/webshop-project/backend/internal/storage"
 )
+
+func TestMain(m *testing.M) {
+	// bcrypt's work factor makes every password hash and login take a few seconds
+	// under -race; the tests don't need it.
+	auth.BcryptCost = bcrypt.MinCost
+	os.Exit(m.Run())
+}
 
 func newTestServer(t *testing.T) http.Handler {
 	t.Helper()
@@ -48,6 +62,9 @@ func newTestHandler(t *testing.T, conn *sql.DB) http.Handler {
 	return api.NewServer(conn, cfg, store, nil, nil).Handler()
 }
 
+// dbSeq keeps the names of databases created at the same moment apart (the tests run in parallel).
+var dbSeq atomic.Int64
+
 // newTestDB creates a throwaway database with the migrations and the dev seed applied.
 func newTestDB(t *testing.T) *sql.DB {
 	t.Helper()
@@ -63,7 +80,8 @@ func newTestDB(t *testing.T) *sql.DB {
 	cfg.Loc = time.UTC
 	// UTC session, as in config.DB.DSN.
 	cfg.Params = map[string]string{"time_zone": "'+00:00'"}
-	cfg.MultiStatements = true // migration and seed files hold many statements
+	cfg.InterpolateParams = true // as in config.DB.DSN
+	cfg.MultiStatements = true   // migration and seed files hold many statements
 
 	admin, err := sql.Open("mysql", cfg.FormatDSN())
 	if err != nil {
@@ -71,7 +89,7 @@ func newTestDB(t *testing.T) *sql.DB {
 	}
 	t.Cleanup(func() { admin.Close() })
 
-	name := fmt.Sprintf("webshop_test_%d", time.Now().UnixNano())
+	name := fmt.Sprintf("webshop_test_%d_%d", time.Now().UnixNano(), dbSeq.Add(1))
 	if _, err := admin.Exec("CREATE DATABASE " + name); err != nil {
 		t.Fatalf("create test database: %v", err)
 	}
@@ -103,6 +121,63 @@ func newTestDB(t *testing.T) *sql.DB {
 		}
 	}
 	return conn
+}
+
+// orderHarness buys through POST /api/checkout and pays through the fake provider.
+type orderHarness struct {
+	authHarness
+	srv  *api.Server
+	fake *payments.Fake
+}
+
+func newOrderHarness(t *testing.T, conn *sql.DB, srv *api.Server, fake *payments.Fake) orderHarness {
+	return orderHarness{authHarness: authHarness{t: t, conn: conn, h: srv.Handler()}, srv: srv, fake: fake}
+}
+
+func (o orderHarness) buy(ids ...string) checkout.Response {
+	o.t.Helper()
+	rec := o.do("POST", checkoutURL, checkoutBody("buyer@example.com", ids...), "")
+	o.expect(rec, 201, "checkout")
+	return decode[checkout.Response](o.t, rec)
+}
+
+// providerID is the Xsolla (fake) order id saved for one of our orders.
+func (o orderHarness) providerID(orderID string) string {
+	o.t.Helper()
+	ord, err := db.New(o.conn).GetOrder(context.Background(), orderID)
+	if err != nil || !ord.PaymentOrderID.Valid {
+		o.t.Fatalf("order %s: payment order id %+v, err %v", orderID, ord.PaymentOrderID, err)
+	}
+	return ord.PaymentOrderID.String
+}
+
+// poll runs the sweeper's poll as if it were now.
+func (o orderHarness) poll() { o.t.Helper(); o.pollAt(time.Now()) }
+
+// pollLater polls as if pastBackoff had passed, so EXPIRED and PAID orders
+// (polled again only after a back-off) are polled too.
+func (o orderHarness) pollLater() { o.t.Helper(); o.pollAt(time.Now().Add(pastBackoff)) }
+
+// pastBackoff is longer than the longest poll back-off (30 min).
+const pastBackoff = 31 * time.Minute
+
+// pollAt runs the sweeper's poll as if it were at.
+func (o orderHarness) pollAt(at time.Time) {
+	o.t.Helper()
+	if failed, err := o.srv.PollOrders(context.Background(), at); err != nil || failed != 0 {
+		o.t.Fatalf("poll: %d failed, err %v", failed, err)
+	}
+}
+
+// pay marks the order paid at the provider and polls until we see it (also for
+// an EXPIRED order: a late payment).
+func (o orderHarness) pay(orderID string) {
+	o.t.Helper()
+	o.fake.SetStatus(o.providerID(orderID), payments.StatusPaid)
+	o.pollLater()
+	if st := orderStatus(o.t, o.conn, orderID); st != db.OrderPaid {
+		o.t.Fatalf("order %s = %s after payment", orderID, st)
+	}
 }
 
 func get[T any](t *testing.T, h http.Handler, path string, wantStatus int) T {
@@ -145,6 +220,7 @@ func sameSet(a, b []string) bool {
 
 // The expectations below follow db/seed/dev.sql: 8 published products and 1 draft.
 func TestCatalogIntegration(t *testing.T) {
+	t.Parallel() // each test has its own database
 	h := newTestServer(t)
 
 	t.Run("health", func(t *testing.T) {

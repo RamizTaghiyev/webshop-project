@@ -68,34 +68,15 @@ func checkoutBody(email string, ids ...string) string {
 }
 
 func TestCheckoutIntegration(t *testing.T) {
+	t.Parallel() // each test has its own database
 	conn := newTestDB(t)
 	ctx := context.Background()
 	fake := &payments.Fake{}
 	srv := newCheckoutServer(t, conn, fake)
 	q := db.New(conn)
-	a := authHarness{t: t, conn: conn, h: srv.Handler()}
-
-	buy := func(ids ...string) checkout.Response {
-		t.Helper()
-		rec := a.do("POST", checkoutURL, checkoutBody("buyer@example.com", ids...), "")
-		a.expect(rec, 201, "checkout")
-		return decode[checkout.Response](t, rec)
-	}
-	// providerID is the Xsolla (fake) order id saved for one of our orders.
-	providerID := func(orderID string) string {
-		t.Helper()
-		o, err := q.GetOrder(ctx, orderID)
-		if err != nil || !o.PaymentOrderID.Valid {
-			t.Fatalf("order %s: payment order id %+v, err %v", orderID, o.PaymentOrderID, err)
-		}
-		return o.PaymentOrderID.String
-	}
-	poll := func() {
-		t.Helper()
-		if failed, err := srv.PollOrders(ctx, time.Now()); err != nil || failed != 0 {
-			t.Fatalf("poll: %d failed, err %v", failed, err)
-		}
-	}
+	oh := newOrderHarness(t, conn, srv, fake)
+	a := oh.authHarness
+	buy, providerID, poll, pollLater := oh.buy, oh.providerID, oh.poll, oh.pollLater
 	expectStatus := func(orderID, want string) {
 		t.Helper()
 		if st := orderStatus(t, conn, orderID); st != want {
@@ -210,7 +191,7 @@ func TestCheckoutIntegration(t *testing.T) {
 		poll()
 		poll() // a second look changes nothing
 		fake.SetStatus(providerID(paid.OrderID), payments.StatusDone)
-		poll()
+		pollLater() // PAID orders are polled again after a back-off
 		o, _ := q.GetOrder(ctx, paid.OrderID)
 		if o.Status != "PAID" || !o.PaidAt.Valid || o.ProviderStatus.String != "done" {
 			t.Fatalf("order = %+v", o)
@@ -247,7 +228,7 @@ func TestCheckoutIntegration(t *testing.T) {
 			t.Fatalf("stock after cancel = %+v", s)
 		}
 		fake.SetStatus(providerID(c.OrderID), payments.StatusPaid)
-		poll()
+		pollLater()
 		expectStatus(c.OrderID, "PAID")
 		if s := stockOf(t, conn, seedProd4); s != (stock{0, 1}) {
 			t.Fatalf("stock after late payment = %+v", s)
@@ -264,7 +245,7 @@ func TestCheckoutIntegration(t *testing.T) {
 		expectStatus(first.OrderID, "EXPIRED")
 		second := buy(seedProd7) // takes the copy the first buyer lost
 		fake.SetStatus(providerID(first.OrderID), payments.StatusPaid)
-		poll() // logged as a WARNING for a manual refund
+		pollLater() // logged as a WARNING for a manual refund
 		expectStatus(first.OrderID, "EXPIRED")
 		if s := stockOf(t, conn, seedProd7); s != (stock{1, 0}) {
 			t.Fatalf("stock = %+v", s)
@@ -278,7 +259,7 @@ func TestCheckoutIntegration(t *testing.T) {
 
 	t.Run("refund marks a paid order REFUNDED", func(t *testing.T) {
 		fake.SetStatus(providerID(paid.OrderID), payments.StatusCanceled)
-		poll()
+		pollLater()
 		expectStatus(paid.OrderID, "REFUNDED")
 		if s := stockOf(t, conn, seedTree); s != (stock{0, 5}) { // copies stay sold
 			t.Fatalf("tree stock = %+v", s)

@@ -53,9 +53,9 @@ func NewServer(conn *sql.DB, cfg config.Config, store *storage.Local, pay paymen
 		admin:   admin.New(conn, cfg, store, pay),
 		checkout: checkout.New(conn, pay, checkout.Delivery{
 			Secret: secret, TTL: cfg.Delivery.TTL, MaxDownloads: cfg.Delivery.MaxDownloads,
-			BaseURL: cfg.Xsolla.PublicBaseURL, Mailer: mailer,
+			BaseURL: cfg.PublicBaseURL, Mailer: mailer,
 		}),
-		delivery: delivery.New(db.New(conn), store),
+		delivery: delivery.New(db.New(conn), store, cfg.PublicBaseURL),
 	}
 }
 
@@ -86,10 +86,39 @@ func (s *Server) SendDeliveryEmails(ctx context.Context, now time.Time) (int, er
 	return s.checkout.SendDeliveryEmails(ctx, now)
 }
 
-// RunSweeper polls the payment provider, releases stale holds and sends
-// delivery emails every interval until ctx is cancelled.
+// DeleteExpiredSessions deletes admin sessions that expired over a day ago.
+func (s *Server) DeleteExpiredSessions(ctx context.Context, now time.Time) (int64, error) {
+	return s.admin.DeleteExpiredSessions(ctx, now)
+}
+
+// RunSweeper polls the payment provider, releases stale holds, sends delivery
+// emails and deletes expired admin sessions every interval until ctx is cancelled.
 func (s *Server) RunSweeper(ctx context.Context, every time.Duration) {
-	s.checkout.RunSweeper(ctx, every)
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if _, err := s.PollOrders(ctx, time.Now()); err != nil && ctx.Err() == nil {
+				log.Printf("sweeper: poll: %v", err)
+			}
+			n, err := s.SweepExpiredOrders(ctx, time.Now())
+			if err != nil && ctx.Err() == nil {
+				log.Printf("sweeper: %v", err)
+			}
+			if n > 0 {
+				log.Printf("sweeper: released %d expired order(s)", n)
+			}
+			if _, err := s.SendDeliveryEmails(ctx, time.Now()); err != nil && ctx.Err() == nil {
+				log.Printf("sweeper: delivery emails: %v", err)
+			}
+			if _, err := s.DeleteExpiredSessions(ctx, time.Now()); err != nil && ctx.Err() == nil {
+				log.Printf("sweeper: expired sessions: %v", err)
+			}
+		}
+	}
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {

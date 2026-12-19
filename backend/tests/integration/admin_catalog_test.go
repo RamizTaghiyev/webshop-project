@@ -54,6 +54,7 @@ const (
 )
 
 func TestAdminCatalogIntegration(t *testing.T) {
+	t.Parallel() // each test has its own database
 	conn := newTestDB(t)
 	a := authHarness{t: t, conn: conn, h: newTestHandler(t, conn)}
 	ctx := context.Background()

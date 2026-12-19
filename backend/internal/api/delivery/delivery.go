@@ -30,10 +30,13 @@ const maxTokenLen = 128
 type Handler struct {
 	q     *db.Queries
 	store *storage.Local
+	// baseURL is the storefront's address for file links (PUBLIC_BASE_URL);
+	// empty makes them relative.
+	baseURL string
 }
 
-func New(q *db.Queries, store *storage.Local) *Handler {
-	return &Handler{q: q, store: store}
+func New(q *db.Queries, store *storage.Local, baseURL string) *Handler {
+	return &Handler{q: q, store: store, baseURL: strings.TrimRight(baseURL, "/")}
 }
 
 func (h *Handler) Register(mux *http.ServeMux) {
@@ -54,7 +57,7 @@ type File struct {
 	ID       string `json:"id"`
 	Filename string `json:"filename"`
 	Size     uint64 `json:"size"`
-	URL      string `json:"url"` // relative: /api/downloads/{token}/files/{id}
+	URL      string `json:"url"` // {PUBLIC_BASE_URL}/api/downloads/{token}/files/{id}
 }
 
 // grant loads and checks the link; on failure it has written the error.
@@ -103,7 +106,7 @@ func (h *Handler) handleGrant(w http.ResponseWriter, r *http.Request) {
 	for _, f := range files {
 		out.Files = append(out.Files, File{
 			ID: f.ID, Filename: f.OriginalFilename, Size: f.FileSize,
-			URL: "/api/downloads/" + token + "/files/" + f.ID,
+			URL: h.baseURL + "/api/downloads/" + token + "/files/" + f.ID,
 		})
 	}
 	httpx.WriteJSON(w, http.StatusOK, out)
